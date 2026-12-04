@@ -1,0 +1,416 @@
+/* Factura — app del usuario (PWA). Habla directo con Supabase; las reglas de seguridad viven en la base (RLS).
+   Fase 1: el usuario sube el ticket con sus datos; la factura la emite el equipo (o el bot) y aparece aquí. */
+
+const SUPABASE_URL = "https://cfvpgyxloxdrdsgpgqnn.supabase.co";
+const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNmdnBneXhsb3hkcmRzZ3BncW5uIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMzg2MTksImV4cCI6MjExMTkxNDYxOX0.0EdXwNJin3LQfktfzRZcCHn3aZmvxD1caWGnHwLP1qE";
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+
+/* ------------------------------------------------------------------ catálogos */
+const ESTADOS = {
+  subido:           { t: "Recibido",             c: "p-info" },
+  leido:            { t: "Revisa los datos",     c: "p-warn" },
+  en_cola:          { t: "En cola",              c: "p-info p-run" },
+  procesando:       { t: "En el portal",         c: "p-info p-run" },
+  listo:            { t: "Listo para facturar",  c: "p-acc" },
+  por_emitir:       { t: "Facturando",           c: "p-info p-run" },
+  facturado:        { t: "Facturado",            c: "p-ok" },
+  requiere_usuario: { t: "Necesita tu ayuda",    c: "p-warn" },
+  rechazado:        { t: "Rechazado",            c: "p-bad" },
+  manual:           { t: "Lo facturamos a mano", c: "p-muted" },
+  error:            { t: "Reintentando",         c: "p-bad" },
+  vencido:          { t: "Vencido",              c: "p-muted" },
+};
+const USOS = [["G03", "Gastos en general"], ["G01", "Adquisición de mercancías"], ["D01", "Honorarios médicos"],
+              ["S01", "Sin efectos fiscales"]];
+const REGIMENES = [["612", "612 · Act. empresariales y profesionales"], ["626", "626 · RESICO"],
+                   ["605", "605 · Sueldos y salarios"], ["606", "606 · Arrendamiento"], ["601", "601 · Persona moral"]];
+const FORMAS_PAGO = [["04", "Tarjeta de crédito"], ["28", "Tarjeta de débito"], ["01", "Efectivo"], ["03", "Transferencia"]];
+
+// Qué datos pide cada portal además de fecha, total y forma de pago: [campo, etiqueta, ayuda]
+const CAMPOS = {
+  alsea:           [["folio", "No. de ticket", "9 dígitos, «No de Ticket»"], ["sucursal_codigo", "Tienda", "5 dígitos, «TIENDA 11634»"]],
+  walmart:         [["tc", "TC#", "21 dígitos, junto al código de barras"], ["tr", "TR#", "5 dígitos, con el cero inicial"]],
+  oxxo:            [["folio", "Folio de venta", "«Fol_Vta»"], ["id_venta", "ID de venta", "«ID=», p. ej. 10MEX50JCT1"]],
+  chedraui:        [["folio_largo", "Folio", "20 dígitos, junto al código de barras"]],
+  sanborns:        [["folio", "Número de ticket", "18 dígitos"]],
+  toks:            [["codigo_facturacion", "Ticket (datos para factura)", "El de «Datos para Factura», no el folio B"]],
+  centro_santa_fe: [["folio", "Recibo", "p. ej. 20180600001/0307960"]],
+  powersphere:     [["folio", "Recibo", "p. ej. 2018001000001/0329037"]],
+  expo_santa_fe:   [["folio", "Boleto num.", "p. ej. 26EXPEB08004011864"]],
+  g500:            [["folio", "Folio", "Sin los ceros de la izquierda"], ["web_id", "WebID", "p. ej. 00121-0081-00EYUE-4"],
+                    ["permiso_cre", "Permiso CRE", "p. ej. PL/4905/EXP/ES/2015"]],
+  cinemex:         [["folio", "Folio / código", ""]],
+  tendam:          [["folio", "Factura simplificada", "El número de 18 dígitos"]],
+  _otro:           [["comercio", "Comercio", "Nombre como aparece en el ticket"], ["folio", "Folio o código de facturación", ""],
+                    ["portal", "Página para facturar", "Si el ticket la trae"]],
+};
+
+const ETIQUETAS = { fecha: "fecha", folio: "folio", id_venta: "ID venta", sucursal_codigo: "tienda", tc: "TC#", tr: "TR#",
+  folio_largo: "folio", codigo_facturacion: "ticket", web_id: "WebID", permiso_cre: "permiso CRE", portal: "portal" };
+
+/* ------------------------------------------------------------------ utilidades */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const hoyISO = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const diasA = s => Math.round((new Date(s + "T12:00:00") - new Date(hoyISO() + "T12:00:00")) / 864e5);
+const pesos = n => n == null || n === "" ? "—" : "$" + Number(n).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fechaCorta = s => {
+  if (!s) return "—";
+  const d = new Date(String(s).slice(0, 10) + "T12:00:00");
+  return d.toLocaleDateString("es-MX", { day: "numeric", month: "short", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+};
+function toast(m) { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 3200); }
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
+  "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)));
+
+/* ------------------------------------------------------------------ estado */
+let usuario = null, perfil = null, comercios = [], tickets = [], facturas = [];
+let vista = "tickets", filtro = null, abierto = null, foto = null, modoLogin = "entrar";
+const urls = {};   // caché de URLs firmadas
+
+// Las rutas en la base van como "bucket/usuario/archivo" (igual que el worker)
+async function urlFirmada(ruta, { cache = true } = {}) {
+  if (!ruta) return null;
+  if (cache && urls[ruta] && urls[ruta].vence > Date.now()) return urls[ruta].url;
+  const [bucket, ...resto] = ruta.split("/");
+  const { data } = await sb.storage.from(bucket).createSignedUrl(resto.join("/"), 3600);
+  if (data && cache) urls[ruta] = { url: data.signedUrl, vence: Date.now() + 3500e3 };
+  return data?.signedUrl || null;
+}
+
+async function cargar() {
+  const [p, c, t, f] = await Promise.all([
+    sb.from("perfiles_fiscales").select("*").eq("predeterminado", true).maybeSingle(),
+    sb.from("comercios").select("clave,nombre,rfcs,modo,nota").order("nombre"),
+    sb.from("tickets").select("*").order("creado", { ascending: false }),
+    sb.from("facturas").select("*").order("fecha_emision", { ascending: false }),
+  ]);
+  perfil = p.data; comercios = c.data || []; tickets = t.data || []; facturas = f.data || [];
+}
+
+/* ------------------------------------------------------------------ vistas */
+const V = $("vista");
+function pintar() {
+  const dentro = !!usuario;
+  $("encabezado").hidden = !dentro; $("barra").hidden = !dentro || !perfil;
+  if (!dentro) { V.innerHTML = vLogin(); $("capaHoja").innerHTML = ""; return; }
+  if (!perfil) vista = "perfil";
+  document.querySelectorAll("nav.barra button").forEach(b => b.setAttribute("aria-current", b.dataset.ir === vista ? "page" : "false"));
+  const titulos = { tickets: ["Tickets", "Toma la foto y nosotros pedimos la factura."],
+                    nuevo: ["Nuevo ticket", "Foto clara, ticket completo y sin dobleces."],
+                    facturas: ["Facturas", "Todas tus facturas en un solo lugar."],
+                    perfil: [perfil ? "Perfil fiscal" : "Bienvenido", perfil ? "Tal como aparece en tu constancia." : "Primero, tus datos fiscales. Solo se capturan una vez."] };
+  $("titulo").textContent = titulos[vista][0]; $("subtitulo").textContent = titulos[vista][1];
+  V.innerHTML = ({ tickets: vTickets, nuevo: vNuevo, facturas: vFacturas, perfil: vPerfil })[vista]();
+  if (vista === "nuevo") pintarCamposComercio();
+  if (abierto) pintarHoja(); else $("capaHoja").innerHTML = "";
+}
+
+function vLogin() {
+  const crear = modoLogin === "crear";
+  return `<form class="login" id="fLogin">
+    <div class="marca">Factura</div>
+    <p class="sub">Toma la foto del ticket y nosotros pedimos la factura.</p>
+    <label class="campo" for="lCorreo">Correo<input id="lCorreo" type="email" autocomplete="email" required></label>
+    <label class="campo" for="lPass">Contraseña${crear ? " (mínimo 8 caracteres)" : ""}<input id="lPass" type="password" autocomplete="${crear ? "new-password" : "current-password"}" minlength="${crear ? 8 : 1}" required></label>
+    <button class="btn prim full" type="submit">${crear ? "Crear cuenta" : "Entrar"}</button>
+    <button class="enlace" type="button" data-modo-login="${crear ? "entrar" : "crear"}">${crear ? "Ya tengo cuenta" : "Crear una cuenta"}</button>
+    ${crear ? "" : `<button class="enlace" type="button" data-olvide>Olvidé mi contraseña</button>`}
+  </form>`;
+}
+
+function venceDe(t) {
+  if (["facturado", "vencido", "manual"].includes(t.estado) || !t.vence) return "";
+  const d = diasA(t.vence);
+  if (d < 0) return `<span class="vence-hoy">Venció ${fechaCorta(t.vence)}</span>`;
+  if (d <= 3) return `<span class="vence-hoy">Vence ${d === 0 ? "hoy" : "en " + d + " d"}</span>`;
+  if (d <= 7) return `<span class="vence-pronto">Vence en ${d} d</span>`;
+  return `<span>Vence ${fechaCorta(t.vence)}</span>`;
+}
+const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave === t.comercio_clave)?.nombre || "Ticket";
+
+function itemTicket(t) {
+  const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" } : ESTADOS[t.estado];
+  return `<li><button class="item" data-abrir="${t.id}">
+    <span class="com">${esc(nombreComercio(t))}</span>
+    <span class="monto">${pesos(t.total ?? t.datos?.total)}</span>
+    <span class="meta"><span class="pill ${e.c}">${e.t}</span><span>${fechaCorta(t.fecha_compra || t.datos?.fecha)}</span>${venceDe(t)}</span>
+  </button></li>`;
+}
+
+function vTickets() {
+  const ts = tickets.filter(t => t.estado !== "facturado");
+  const accion = ts.filter(t => t.captcha_pedido || ["leido", "listo", "requiere_usuario", "rechazado"].includes(t.estado));
+  const pronto = ts.filter(t => t.vence && diasA(t.vence) <= 7 && diasA(t.vence) >= 0);
+  const curso = ts.filter(t => ["subido", "en_cola", "procesando", "por_emitir", "error", "manual"].includes(t.estado));
+  const grupos = { accion, pronto, curso };
+  const lista = (filtro ? grupos[filtro] : ts).slice().sort((a, b) => (a.vence || "9").localeCompare(b.vence || "9"));
+  const res = (k, n, txt, cls = "") => `<button class="res ${cls}" data-filtro="${k}" aria-pressed="${filtro === k}"><b>${n}</b><span>${txt}</span></button>`;
+  return `
+    <div class="resumen">
+      ${res("accion", accion.length, "Esperan tu acción", accion.length ? "alerta" : "")}
+      ${res("pronto", pronto.length, "Vencen esta semana", pronto.length ? "alerta" : "")}
+      ${res("curso", curso.length, "En proceso")}
+    </div>
+    ${lista.length ? `<ul class="lista">${lista.map(itemTicket).join("")}</ul>`
+      : `<div class="vacio">${filtro ? "Nada en este grupo." : "Sin tickets pendientes. Toca <b>Foto</b> para agregar uno."}</div>`}
+    ${filtro ? `<button class="btn full" data-filtro="">Ver todos</button>` : ""}`;
+}
+
+function vNuevo() {
+  const opciones = comercios.map(c => `<option value="${c.clave}">${esc(c.nombre)}</option>`).join("");
+  return `
+    ${foto ? `<img class="foto-mini" src="${foto.url}" alt="Foto del ticket"><button class="btn full" data-otra>Tomar otra foto</button>`
+      : `<label class="subir" for="inFoto">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <b style="color:var(--ink)">Tomar foto del ticket</b>
+          <span class="mini">Que se vea completo, con RFC, folio y total.</span>
+          <input id="inFoto" type="file" accept="image/*" capture="environment">
+        </label>`}
+    <form class="caja" id="fTicket">
+      <span class="etq">Datos del ticket</span>
+      <label class="campo" for="tCom">Comercio
+        <select id="tCom" required><option value="">Elige…</option>${opciones}<option value="_otro">Otro comercio</option></select></label>
+      <div id="camposCom"></div>
+      <div class="dos">
+        <label class="campo" for="tFecha">Fecha de compra<input id="tFecha" type="date" value="${hoyISO()}" max="${hoyISO()}" required></label>
+        <label class="campo" for="tTotal">Total<input class="mono" id="tTotal" type="number" step="0.01" min="0" inputmode="decimal" required></label>
+      </div>
+      <label class="campo" for="tPago">Forma de pago
+        <select id="tPago">${FORMAS_PAGO.map(([c, n]) => `<option value="${c}">${n}</option>`).join("")}</select></label>
+      <label class="campo" for="tNota">Nota (opcional)<textarea id="tNota" placeholder="Algo que debamos saber del ticket"></textarea></label>
+      <button class="btn prim full" type="submit" id="bEnviar">Enviar ticket</button>
+    </form>`;
+}
+
+function pintarCamposComercio() {
+  const sel = $("tCom"); if (!sel) return;
+  const c = comercios.find(x => x.clave === sel.value);
+  const campos = CAMPOS[sel.value] || (sel.value ? [["folio", "Folio o código de facturación", ""]] : []);
+  $("camposCom").innerHTML = (c?.nota ? `<p class="mini">${esc(c.nota)}</p>` : "") + campos.map(([k, et, ay]) =>
+    `<label class="campo" for="c_${k}">${et}${ay ? ` <span class="mini">· ${esc(ay)}</span>` : ""}
+       <input class="mono" id="c_${k}" data-campo="${k}" type="text" autocomplete="off" required></label>`).join("");
+}
+
+function vFacturas() {
+  const mes = hoyISO().slice(0, 7);
+  const delMes = facturas.filter(f => (f.fecha_emision || "").startsWith(mes));
+  const suma = delMes.reduce((s, f) => s + Number(f.total || 0), 0);
+  return `
+    <div class="caja">
+      <span class="etq">${new Date().toLocaleDateString("es-MX", { month: "long", year: "numeric" })}</span>
+      <div><b class="mono" style="font-size:1.35rem">${pesos(suma)}</b><div class="mini">${delMes.length} facturas este mes</div></div>
+      <p class="mini">Qué es deducible lo define tu contador; aquí solo se suman los totales.</p>
+    </div>
+    ${facturas.length ? `<ul class="lista">${facturas.map(f => `<li><button class="item" data-factura="${f.id}">
+        <span class="com">${esc(f.emisor_nombre || f.emisor_rfc)}</span><span class="monto">${pesos(f.total)}</span>
+        <span class="meta"><span class="pill p-ok">${esc(f.uso_cfdi || "")}</span><span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision)}</span></span>
+      </button></li>`).join("")}</ul>` : `<div class="vacio">Aún no hay facturas.</div>`}`;
+}
+
+function vPerfil() {
+  const p = perfil || { regimen: "612", uso_cfdi: "G03", uso_cfdi_modo: "fijo", correo: usuario?.email };
+  return `
+    <form class="caja" id="fPerfil">
+      <span class="etq">Datos fiscales</span>
+      <label class="campo" for="pRfc">RFC<input class="mono" id="pRfc" type="text" value="${esc(p.rfc)}" autocomplete="off" required></label>
+      <label class="campo" for="pNom">Nombre completo (como en la constancia)<input id="pNom" type="text" value="${esc(p.nombre)}" required></label>
+      <div class="dos">
+        <label class="campo" for="pNombres">Nombre(s)<input id="pNombres" type="text" value="${esc(p.nombres)}"></label>
+        <label class="campo" for="pApellidos">Apellidos<input id="pApellidos" type="text" value="${esc(p.apellidos)}"></label>
+      </div>
+      <div class="dos">
+        <label class="campo" for="pCp">Código postal<input class="mono" id="pCp" type="text" inputmode="numeric" value="${esc(p.cp)}" required></label>
+        <label class="campo" for="pReg">Régimen
+          <select id="pReg">${REGIMENES.map(([v, n]) => `<option value="${v}" ${p.regimen === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      </div>
+      <label class="campo" for="pCor">Correo para recibir facturas<input id="pCor" type="email" value="${esc(p.correo)}" required></label>
+      <label class="campo" for="pUso">Uso de CFDI para todos los tickets
+        <select id="pUso">${USOS.map(([c, n]) => `<option value="${c}" ${p.uso_cfdi === c ? "selected" : ""}>${c} · ${n}</option>`).join("")}</select></label>
+      <button class="btn prim full" type="submit">${perfil ? "Guardar cambios" : "Guardar y empezar"}</button>
+    </form>
+    <p class="mini">Sesión: ${esc(usuario?.email)}</p>
+    <button class="btn full" data-salir>Cerrar sesión</button>`;
+}
+
+/* ------------------------------------------------------------------ hoja de detalle */
+async function pintarHoja() {
+  const t = tickets.find(x => x.id === abierto);
+  if (!t) { abierto = null; $("capaHoja").innerHTML = ""; return; }
+  const e = ESTADOS[t.estado], d = t.datos || {};
+  const fs = facturas.filter(f => f.ticket_id === t.id);
+  const fila = (k, v) => v == null || v === "" ? "" : `<dt>${k}</dt><dd>${esc(v)}</dd>`;
+  let accion = "";
+  if (t.captcha_pedido) accion = `
+    <div class="caja aviso"><p><b>El portal pide un código de seguridad.</b> Ya llenamos todo lo demás; escribe lo que ves en la imagen.</p>
+      <img class="captcha-img" id="imgCap" alt="Código de seguridad">
+      <label class="campo" for="hCap">Código<input class="mono" id="hCap" type="text" autocomplete="off" autocapitalize="characters"></label>
+      <button class="btn prim full" data-captcha>Enviar código</button></div>`;
+  else if (t.estado === "rechazado" || t.estado === "manual" || t.estado === "error") accion = t.mensaje ? `<div class="caja ${t.estado === "rechazado" ? "error" : ""}"><p>${esc(t.mensaje)}</p></div>` : "";
+  else if (t.estado === "subido") accion = `<div class="caja"><p>Recibimos tu ticket. Te avisamos aquí cuando la factura esté lista.</p></div>`;
+  for (const f of fs) accion += `<div class="caja bien"><span class="etq">Factura ${esc((f.serie || "") + (f.folio || ""))}</span>
+      <span class="uuid">${esc(f.uuid_sat)}</span>
+      <div class="descargas"><a class="btn" data-bajar="${f.pdf_path || ""}" href="#">PDF</a><a class="btn" data-bajar="${f.xml_path}" href="#">XML</a></div></div>`;
+
+  $("capaHoja").innerHTML = `
+    <div class="velo" data-cerrar></div>
+    <section class="hoja" role="dialog" aria-modal="true" aria-label="Detalle del ticket">
+      <div class="in">
+        <div class="asa"></div>
+        <div class="hoja-top">
+          <div><h2>${esc(nombreComercio(t))}</h2><div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="pill ${e.c}">${e.t}</span>${venceDe(t)}</div></div>
+          <button class="cerrar" data-cerrar aria-label="Cerrar">✕</button>
+        </div>
+        ${accion}
+        <div class="papel"><dl>
+          ${Object.entries(d).filter(([k]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota"].includes(k)).map(([k, v]) =>
+              k === "forma_pago_sat" ? fila("pago", (FORMAS_PAGO.find(f => f[0] === v) || [, v])[1])
+              : fila(ETIQUETAS[k] || k.replace(/_/g, " "), v)).join("")}
+          ${fila("uso", t.uso_cfdi)}${fila("nota", d.nota)}
+        </dl><div class="total"><span>TOTAL</span><span>${pesos(t.total ?? d.total)}</span></div></div>
+        <img class="foto-mini" id="imgTicket" alt="Foto del ticket">
+        ${["subido", "leido", "rechazado", "vencido", "manual"].includes(t.estado) && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
+      </div>
+    </section>`;
+  const foto = await urlFirmada(t.foto_path); if (foto && $("imgTicket")) $("imgTicket").src = foto;
+  if (t.captcha_pedido) { const c = await urlFirmada(t.captcha_path, { cache: false }); if (c && $("imgCap")) $("imgCap").src = c; }
+}
+
+/* ------------------------------------------------------------------ foto: se reduce antes de subir */
+async function reducir(file, lado = 1800, calidad = 0.82) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, lado / Math.max(img.width, img.height));
+  const cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+  cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+  return await new Promise(r => cv.toBlob(r, "image/jpeg", calidad));
+}
+
+/* ------------------------------------------------------------------ acciones */
+document.addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (f.id === "fLogin") {
+    const correo = $("lCorreo").value.trim(), pass = $("lPass").value;
+    const r = modoLogin === "crear"
+      ? await sb.auth.signUp({ email: correo, password: pass, options: { emailRedirectTo: location.origin + location.pathname } })
+      : await sb.auth.signInWithPassword({ email: correo, password: pass });
+    if (r.error) return toast(traducir(r.error.message));
+    if (modoLogin === "crear" && !r.data.session) { modoLogin = "entrar"; pintar(); return toast("Te mandamos un correo para confirmar tu cuenta."); }
+  }
+  if (f.id === "fPerfil") {
+    const v = id => $(id).value.trim();
+    const rfc = v("pRfc").toUpperCase();
+    if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfc)) return toast("El RFC no tiene un formato válido.");
+    if (!/^\d{5}$/.test(v("pCp"))) return toast("El código postal debe tener 5 dígitos.");
+    const datos = { user_id: usuario.id, rfc, nombre: v("pNom").toUpperCase(), nombres: v("pNombres").toUpperCase() || null,
+      apellidos: v("pApellidos").toUpperCase() || null, cp: v("pCp"), regimen: v("pReg"), correo: v("pCor"),
+      uso_cfdi: v("pUso"), uso_cfdi_modo: "fijo", predeterminado: true };
+    const r = perfil ? await sb.from("perfiles_fiscales").update(datos).eq("id", perfil.id).select().single()
+                     : await sb.from("perfiles_fiscales").insert(datos).select().single();
+    if (r.error) return toast("No se pudo guardar: " + r.error.message);
+    perfil = r.data; vista = "tickets"; pintar(); toast("Perfil guardado");
+  }
+  if (f.id === "fTicket") return enviarTicket();
+});
+
+async function enviarTicket() {
+  if (!foto) return toast("Falta la foto del ticket.");
+  const clave = $("tCom").value; if (!clave) return toast("Elige el comercio.");
+  const c = comercios.find(x => x.clave === clave);
+  const datos = { comercio: c?.nombre || "", rfc_emisor: c?.rfcs?.[0] || null, fecha: $("tFecha").value,
+                  total: Number($("tTotal").value), forma_pago_sat: $("tPago").value, capturado_por: "usuario" };
+  document.querySelectorAll("[data-campo]").forEach(i => { if (i.value.trim()) datos[i.dataset.campo] = i.value.trim(); });
+  if ($("tNota").value.trim()) datos.nota = $("tNota").value.trim();
+  const b = $("bEnviar"); b.disabled = true; b.textContent = "Enviando…";
+  try {
+    const id = uuid(), ruta = `${usuario.id}/${id}.jpg`;
+    const up = await sb.storage.from("tickets").upload(ruta, foto.blob, { contentType: "image/jpeg" });
+    if (up.error) throw up.error;
+    const r = await sb.from("tickets").insert({ id, user_id: usuario.id, perfil_id: perfil.id, foto_path: "tickets/" + ruta, datos,
+      comercio_clave: clave === "_otro" ? null : clave, uso_cfdi: perfil.uso_cfdi }).select().single();
+    if (r.error) throw r.error;
+    tickets.unshift(r.data); foto = null; vista = "tickets"; abierto = r.data.id; pintar();
+    toast("Ticket enviado");
+  } catch (e) {
+    toast(/un_ticket_usuario/.test(e.message) ? "Ese ticket ya lo habías subido." : "No se pudo enviar: " + e.message);
+    b.disabled = false; b.textContent = "Enviar ticket";
+  }
+}
+
+document.addEventListener("change", async ev => {
+  if (ev.target.id === "inFoto" && ev.target.files[0]) {
+    const blob = await reducir(ev.target.files[0]);
+    foto = { blob, url: URL.createObjectURL(blob) };
+    const guardado = leerFormTicket(); pintar(); restaurarFormTicket(guardado);
+  }
+  if (ev.target.id === "tCom") pintarCamposComercio();
+});
+const leerFormTicket = () => { const o = {}; document.querySelectorAll("#fTicket input, #fTicket select, #fTicket textarea").forEach(i => o[i.id] = i.value); return o; };
+const restaurarFormTicket = o => { if ($("tCom")) { $("tCom").value = o.tCom || ""; pintarCamposComercio(); }
+  Object.entries(o).forEach(([k, v]) => { if ($(k) && v) $(k).value = v; }); };
+
+document.addEventListener("click", async ev => {
+  const el = ev.target.closest("button, a[data-bajar], [data-cerrar]");
+  if (!el) return;
+  const t = abierto && tickets.find(x => x.id === abierto);
+  if (el.dataset.ir) { vista = el.dataset.ir; filtro = null; abierto = null; window.scrollTo(0, 0); return pintar(); }
+  if (el.dataset.modoLogin) { modoLogin = el.dataset.modoLogin; return pintar(); }
+  if ("olvide" in el.dataset) {
+    const correo = $("lCorreo").value.trim(); if (!correo) return toast("Escribe tu correo primero.");
+    await sb.auth.resetPasswordForEmail(correo, { redirectTo: location.origin + location.pathname });
+    return toast("Te mandamos un correo para cambiar tu contraseña.");
+  }
+  if (el.dataset.filtro !== undefined) { filtro = el.dataset.filtro && el.dataset.filtro !== filtro ? el.dataset.filtro : null; return pintar(); }
+  if (el.dataset.abrir) { abierto = el.dataset.abrir; return pintarHoja(); }
+  if (el.dataset.factura) { const f = facturas.find(x => x.id === el.dataset.factura); if (f?.ticket_id) { abierto = f.ticket_id; return pintarHoja(); } }
+  if ("cerrar" in el.dataset) { abierto = null; return pintar(); }
+  if ("otra" in el.dataset) { const g = leerFormTicket(); foto = null; pintar(); return restaurarFormTicket(g); }
+  if (el.dataset.bajar !== undefined) {
+    ev.preventDefault(); if (!el.dataset.bajar) return toast("Ese archivo no está disponible.");
+    const u = await urlFirmada(el.dataset.bajar); if (u) window.open(u, "_blank"); return;
+  }
+  if ("captcha" in el.dataset && t) {
+    const c = $("hCap").value.trim(); if (!c) return toast("Escribe el código que ves en la imagen.");
+    const r = await sb.rpc("responder_captcha", { p_id: t.id, p_codigo: c });
+    return toast(r.data ? "Código enviado; seguimos en el portal." : "El código ya expiró; te pediremos otro.");
+  }
+  if ("borrar" in el.dataset && t) {
+    if (el.dataset.seguro !== "1") { el.dataset.seguro = "1"; el.textContent = "Toca otra vez para borrar"; return; }
+    const r = await sb.from("tickets").delete().eq("id", t.id);
+    if (r.error) return toast("No se pudo borrar: " + r.error.message);
+    tickets = tickets.filter(x => x !== t); abierto = null; pintar(); return toast("Ticket borrado");
+  }
+  if ("salir" in el.dataset) { await sb.auth.signOut(); return; }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && abierto) { abierto = null; pintar(); } });
+
+function traducir(m) {
+  if (/Invalid login/i.test(m)) return "Correo o contraseña incorrectos.";
+  if (/Email not confirmed/i.test(m)) return "Confirma tu correo primero (revisa tu bandeja y spam).";
+  if (/already registered/i.test(m)) return "Ese correo ya tiene cuenta. Entra con tu contraseña.";
+  if (/at least/i.test(m)) return "La contraseña debe tener al menos 8 caracteres.";
+  return m;
+}
+
+/* ------------------------------------------------------------------ sesión y avisos en vivo */
+let canal = null;
+async function alEntrar(session) {
+  usuario = session?.user || null;
+  if (canal) { sb.removeChannel(canal); canal = null; }
+  if (!usuario) { perfil = null; tickets = []; facturas = []; return pintar(); }
+  await cargar(); pintar();
+  canal = sb.channel("mis-tickets")
+    .on("postgres_changes", { event: "*", schema: "public", table: "tickets", filter: `user_id=eq.${usuario.id}` }, async () => {
+      const antes = new Map(tickets.map(t => [t.id, t]));
+      await cargar(); pintar();
+      for (const t of tickets) {
+        const a = antes.get(t.id);
+        if (t.captcha_pedido && !a?.captcha_pedido) toast(`${nombreComercio(t)}: escribe el código de seguridad`);
+        if (t.estado === "facturado" && a && a.estado !== "facturado") toast(`Factura lista: ${nombreComercio(t)}`);
+      }
+    }).subscribe();
+}
+sb.auth.onAuthStateChange((_e, session) => { if ((session?.user?.id || null) !== (usuario?.id || null)) alEntrar(session); });
+sb.auth.getSession().then(({ data }) => alEntrar(data.session));
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
