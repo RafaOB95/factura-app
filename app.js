@@ -127,7 +127,7 @@ function venceDe(t) {
   if (d <= 7) return `<span class="vence-pronto">Vence en ${d} d</span>`;
   return `<span>Vence ${fechaCorta(t.vence)}</span>`;
 }
-const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave === t.comercio_clave)?.nombre || "Ticket";
+const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave === t.comercio_clave)?.nombre || "Ticket por revisar";
 
 function itemTicket(t) {
   const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" } : ESTADOS[t.estado];
@@ -168,18 +168,20 @@ function vNuevo() {
           <input id="inFoto" type="file" accept="image/*" capture="environment">
         </label>`}
     <form class="caja" id="fTicket">
-      <span class="etq">Datos del ticket</span>
+      <p class="mini">Con la foto basta. Nosotros leemos el ticket y hacemos la factura.</p>
+      <details><summary class="mini">Agregar datos a mano (opcional)</summary>
+      <label class="campo" for="tPago">Forma de pago
+        <select id="tPago"><option value="">Como diga el ticket</option>${FORMAS_PAGO.map(([c, n]) => `<option value="${c}">${n}</option>`).join("")}</select></label>
       <label class="campo" for="tCom">Comercio
-        <select id="tCom" required><option value="">Elige…</option>${opciones}<option value="_otro">Otro comercio</option></select></label>
+        <select id="tCom"><option value="">Elige…</option>${opciones}<option value="_otro">Otro comercio</option></select></label>
       <div id="camposCom"></div>
       <div class="dos">
-        <label class="campo" for="tFecha">Fecha de compra<input id="tFecha" type="date" value="${hoyISO()}" max="${hoyISO()}" required></label>
-        <label class="campo" for="tTotal">Total<input class="mono" id="tTotal" type="number" step="0.01" min="0" inputmode="decimal" required></label>
+        <label class="campo" for="tFecha">Fecha de compra<input id="tFecha" type="date" max="${hoyISO()}"></label>
+        <label class="campo" for="tTotal">Total<input class="mono" id="tTotal" type="number" step="0.01" min="0" inputmode="decimal"></label>
       </div>
-      <label class="campo" for="tPago">Forma de pago
-        <select id="tPago">${FORMAS_PAGO.map(([c, n]) => `<option value="${c}">${n}</option>`).join("")}</select></label>
+      </details>
       <label class="campo" for="tNota">Nota (opcional)<textarea id="tNota" placeholder="Algo que debamos saber del ticket"></textarea></label>
-      <button class="btn prim full" type="submit" id="bEnviar">Enviar ticket</button>
+      <button class="btn prim full" type="submit" id="bEnviar"${foto ? "" : " disabled"}>Enviar ticket</button>
     </form>`;
 }
 
@@ -189,7 +191,7 @@ function pintarCamposComercio() {
   const campos = CAMPOS[sel.value] || (sel.value ? [["folio", "Folio o código de facturación", ""]] : []);
   $("camposCom").innerHTML = (c?.nota ? `<p class="mini">${esc(c.nota)}</p>` : "") + campos.map(([k, et, ay]) =>
     `<label class="campo" for="c_${k}">${et}${ay ? ` <span class="mini">· ${esc(ay)}</span>` : ""}
-       <input class="mono" id="c_${k}" data-campo="${k}" type="text" autocomplete="off" required></label>`).join("");
+       <input class="mono" id="c_${k}" data-campo="${k}" type="text" autocomplete="off"></label>`).join("");
 }
 
 function vFacturas() {
@@ -315,10 +317,13 @@ document.addEventListener("submit", async ev => {
 
 async function enviarTicket() {
   if (!foto) return toast("Falta la foto del ticket.");
-  const clave = $("tCom").value; if (!clave) return toast("Elige el comercio.");
+  const clave = $("tCom").value;
   const c = comercios.find(x => x.clave === clave);
-  const datos = { comercio: c?.nombre || "", rfc_emisor: c?.rfcs?.[0] || null, fecha: $("tFecha").value,
-                  total: Number($("tTotal").value), forma_pago_sat: $("tPago").value, capturado_por: "usuario" };
+  const datos = { capturado_por: c ? "usuario" : "foto" };
+  if ($("tPago").value) datos.forma_pago_sat = $("tPago").value;
+  if (c) { datos.comercio = c.nombre; if (c.rfcs?.[0]) datos.rfc_emisor = c.rfcs[0]; }
+  if ($("tFecha").value) datos.fecha = $("tFecha").value;
+  if ($("tTotal").value) datos.total = Number($("tTotal").value);
   document.querySelectorAll("[data-campo]").forEach(i => { if (i.value.trim()) datos[i.dataset.campo] = i.value.trim(); });
   if ($("tNota").value.trim()) datos.nota = $("tNota").value.trim();
   const b = $("bEnviar"); b.disabled = true; b.textContent = "Enviando…";
@@ -327,7 +332,7 @@ async function enviarTicket() {
     const up = await sb.storage.from("tickets").upload(ruta, foto.blob, { contentType: "image/jpeg" });
     if (up.error) throw up.error;
     const r = await sb.from("tickets").insert({ id, user_id: usuario.id, perfil_id: perfil.id, foto_path: "tickets/" + ruta, datos,
-      comercio_clave: clave === "_otro" ? null : clave, uso_cfdi: perfil.uso_cfdi }).select().single();
+      comercio_clave: c ? clave : null, uso_cfdi: perfil.uso_cfdi }).select().single();
     if (r.error) throw r.error;
     tickets.unshift(r.data); foto = null; vista = "tickets"; abierto = r.data.id; pintar();
     toast("Ticket enviado");
@@ -347,7 +352,8 @@ document.addEventListener("change", async ev => {
 });
 const leerFormTicket = () => { const o = {}; document.querySelectorAll("#fTicket input, #fTicket select, #fTicket textarea").forEach(i => o[i.id] = i.value); return o; };
 const restaurarFormTicket = o => { if ($("tCom")) { $("tCom").value = o.tCom || ""; pintarCamposComercio(); }
-  Object.entries(o).forEach(([k, v]) => { if ($(k) && v) $(k).value = v; }); };
+  Object.entries(o).forEach(([k, v]) => { if ($(k) && v) $(k).value = v; });
+  if (["tCom", "tFecha", "tTotal", "tPago"].some(k => o[k])) document.querySelector("#fTicket details")?.setAttribute("open", ""); };
 
 document.addEventListener("click", async ev => {
   const el = ev.target.closest("button, a[data-bajar], [data-cerrar]");
