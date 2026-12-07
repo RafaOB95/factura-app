@@ -1,0 +1,65 @@
+# Walmart / Walmart Express / Bodega Aurrera — portal propio (React). Sin CAPTCHA. Plazo 365 días.
+# Probado a mano con facturas reales: ISABZ-769767 ($259, 17/11) y la del ticket de $533.54 (17/11).
+#
+# Aprendizajes:
+# - TC# (21 dígitos) y TR# (5 dígitos, CON cero inicial: "06987"). Un TR# mal leído da
+#   "Número de transacción es incorrecto" (nos pasó: el ticket decía 06987).
+# - Aviso inicial "Aceptar" y luego "Obtener factura".
+# - Tras "Aceptar" en datos fiscales sale "¿Están correctos todos sus datos?" → Continuar.
+# - Pide forma de pago (crédito / débito / monedero) y luego PDF **o** correo (no ambos).
+# - Con PDF: emite en ese momento y el PDF llega como blob en #invoice_pdf_iframe.
+# - El XML solo llega por correo: "Consulta o reenvía tu factura" → ticket → correo (pasos al final).
+# - api/RegistraActualizaCliente responde 400 pero no impide la factura.
+nombre: walmart
+estado: borrador
+pasos:
+  - ir: https://facturacion-clientes.walmart.com/ticket
+  - clic: "#popup_btn_accept"
+    opcional: true
+  - clic: "texto=Obtener factura"
+    opcional: true
+  - llenar:
+      "#membershipOrRFC": "{perfil.rfc}"
+      "#postalCode": "{perfil.cp}"
+      "#ticketNumber": "{ticket.tc}"
+      "#transactionNumber": "{ticket.tr}"
+  - clic: "#form_btn_accept"
+  - esperar: 5
+  - error_si_texto: ["[^.]*transacción es incorrecto[^.]*", "[^.]*ticket es incorrecto[^.]*",
+                     "[^.]*ya (fue|ha sido) facturad[oa][^.]*", "[^.]*tarjetas? de regalo[^.]*no[^.]*"]
+  - esperar_texto: "Razón Social"
+  - clic: "button[id*='popup'][id*='accept']"
+    opcional: true
+  - llenar:
+      "[name='Razón Social']": "{perfil.nombre}"
+      "[name=email]": "{perfil.correo}"
+  - seleccionar: {"[name='Régimen Fiscal']": "{perfil.regimen}"}
+  - esperar: 2
+  - seleccionar: {"[name='Uso Factura']": "{perfil.uso_cfdi}"}
+  - clic: "#form_btn_accept"
+  - clic: "#dynamic_modal_primary_btn"        # "¿Están correctos todos sus datos?" → Continuar
+  - esperar_texto: "Forma de Pago"
+  - seleccionar: {"select >> visible=true": "{ticket.forma_pago_sat|forma_pago_texto}"}
+  - clic: "#form_btn_accept"
+  - esperar_texto: "Enviar a correo electrónico"
+
+emitir:
+  - marcar: "input[name=method][value=pdf]"
+  - clic: "#invoice_form_btn_submit"
+  - esperar: 10
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#invoice_pdf_iframe", modo: src}
+  # El XML: se reenvía al correo del perfil (Walmart no lo deja bajar en pantalla)
+  - ir: https://facturacion-clientes.walmart.com/ticket
+  - clic: "#popup_btn_accept"
+    opcional: true
+  - clic: "texto=Obtener factura"
+    opcional: true
+  - clic: "#invoice_tab_consulta"
+  - llenar: {"#numeroDeTicketoFactura": "{ticket.tc}"}
+  - clic: "#form_btn_accept"
+  - esperar: 5
+  - marcar: "input[name=method][value=email]"
+  - llenar: {"#invoice_form_email_input": "{perfil.correo}"}
+  - clic: "#invoice_form_btn_submit"
+  - esperar_texto: "enviada al correo"

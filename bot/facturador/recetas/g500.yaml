@@ -1,0 +1,35 @@
+# Gasolineras G500 — FacturaGAS (ControlGAS). Una estación = un permiso CRE.
+# Requiere la CUENTA del usuario en G500 (usuario + contraseña guardados cifrados; el bot entra con ellos).
+# Solo el mes en curso.
+#
+# Aprendizajes (17/11 y 30/11):
+# - La estación se elige por permiso CRE en la URL (?PermisoCRE=PL/4905/EXP/ES/2015).
+# - Folio: el del ticket SIN ceros a la izquierda (000000031019 → 31019). Cada estación trae su
+#   formato: el combo de estación lleva la regex (p. ej. ^[0-9]{1,10}$ y WebID ^[0-9]{5}-[0-9]{4}-[0-9A-Z&]{6}-[0-9]{1}$).
+# - WebID tal cual: 00121-0081-00EYUE-4.
+# - "Venta facturada en la estacion de servicio" = ya tiene factura (el usuario la sacó en la app de G500
+#   o en la estación). En "Mis facturas" se ve con su número (p. ej. W11763).
+# - Falta conocer los pasos después de "Agregar Ticket": el único ticket que probamos ya estaba facturado.
+#   Completar con el próximo ticket de G500.
+nombre: g500
+estado: borrador
+variables:
+  url: https://g500facturagas.azurewebsites.net/
+pasos:
+  - ir: "{url}?PermisoCRE={ticket.permiso_cre}&seccion="
+  - llenar:
+      "#mailUser": "{cuenta.usuario}"
+      "#pwdUser": "{cuenta.password}"
+  - clic: "#loginControl"
+  - esperar: 4
+  - captcha: ["[id*='loginCaptcha'] img", "img[src*='captcha' i]"]
+  - error_si_texto: ["[^.]*(usuario|contraseña)[^.]*(incorrect|inválid)[^.]*"]
+  - clic: "texto=Nueva factura"
+  - esperar: 4
+  - llenar:
+      "#noTran": "{ticket.folio|sin_ceros}"
+      "#webId": "{ticket.web_id}"
+  - clic: "#ctl00_mainContent_btnVerify"
+  - esperar: 6
+  - error_si_texto: ["Venta facturada[^.]*", "Formato de [^.]*", "[^.]*no (fue )?encontrad[oa][^.]*"]
+  - pendiente: "faltan los pasos después de Agregar Ticket: completar con el próximo ticket de G500"

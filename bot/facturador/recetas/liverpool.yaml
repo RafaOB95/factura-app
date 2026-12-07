@@ -1,0 +1,10 @@
+# Liverpool — portal propio (FaeSfera). Sin CAPTCHA. Usa el CÓDIGO DE FACTURACIÓN del ticket.
+nombre: liverpool
+estado: borrador
+pasos:
+  - ir: https://facturacionclientes.liverpool.com.mx/generarFactura/&uid=liverpool
+  - llenar:
+      "label=Código de facturación": "{ticket.codigo_facturacion}"
+      "label=Monto a facturar": "{ticket.total|monto2}"
+  - clic: "texto=Buscar ticket"
+  - pendiente: "faltan datos fiscales y emisión (el formulario sigue en la misma página)"

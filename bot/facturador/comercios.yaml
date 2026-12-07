@@ -1,0 +1,98 @@
+# Comercio -> receta. modo: auto (bot en servidor), asistido (CAPTCHA visible: lo resuelve el usuario
+# en su celular), manual (sin receta o portal por estación). Fuente: portales.csv (revisión 2026-11-16).
+# Solo se anotan RFC confirmados en tickets reales; el resto se rutea por alias del nombre.
+
+centro_santa_fe:
+  rfc: [ACC920109K98]
+  alias: [centro comercial santa fe, centro santa fe]
+  receta: solucion_factible
+  modo: auto
+  variables: {slug: centrosantafe}
+
+cinemex:
+  rfc: [OCI970818KX9]
+  alias: [cinemex, operadora de cinemas]
+  receta: edicom
+  modo: auto          # reCAPTCHA invisible: si falla en servidor, pasa a asistido
+  variables: {cliente: cinemex}
+
+walmart:
+  rfc: [NWM9709244W4]
+  alias: [walmart, bodega aurrera, sam's, sams club]
+  receta: walmart
+  modo: auto
+
+alsea:
+  alias: [starbucks, domino, burger king, chili's, chilis, p.f. chang, cheesecake factory,
+          italianni, vips, it's just wings, chipotle]
+  receta: interfactura
+  modo: auto
+  variables: {marca: Starbucks}   # el portal acepta todas las marcas de Alsea
+
+toks:
+  rfc: [RTO840921RE4]
+  alias: [toks, restaurantes toks]
+  receta: nt_group
+  modo: auto
+
+farmacias_del_ahorro:
+  alias: [farmacias del ahorro, fahorro]
+  receta: masfacturaweb_v2
+  modo: auto
+
+benavides:
+  alias: [benavides]
+  receta: edx_retail
+  modo: auto
+  variables: {cliente: benavides}
+
+san_pablo:
+  alias: [san pablo]
+  receta: pegaso
+  modo: auto
+
+costco:
+  alias: [costco]
+  receta: costco
+  modo: auto
+
+liverpool:
+  alias: [liverpool]
+  receta: liverpool
+  modo: auto
+
+office_depot:
+  alias: [office depot]
+  receta: office_depot
+  modo: auto
+
+oxxo:
+  alias: [oxxo]
+  receta: oxxo
+  modo: auto
+
+# --- Con CAPTCHA visible: flujo asistido (la app llena todo y el usuario escribe el código)
+chedraui:
+  rfc: [TCH850701RM1]
+  alias: [chedraui]
+  receta: chedraui
+  modo: asistido
+  nota: MasFacturaWeb versión vieja con CAPTCHA de imagen
+
+sanborns:
+  rfc: [SHE190630V37]
+  alias: [sanborns]
+  receta: sanborns
+  modo: asistido
+  nota: CAPTCHA de imagen; plazo de 7 días
+
+oxxo_gas:
+  alias: [oxxo gas]
+  modo: asistido
+  nota: requiere cuenta y reCAPTCHA al iniciar sesión
+
+# --- Manual: portal distinto por estación o requiere cuenta del usuario
+gasolineras_shell_mobil_pemex_bp:
+  alias: [shell, mobil, pemex, bp, g500]
+  modo: manual
+  nota: cada estación tiene su portal; plazos de hasta 72 horas

@@ -1,0 +1,47 @@
+# Interfactura — portal de Alsea: Domino's, Starbucks, Burger King, Chili's, P.F. Chang's,
+# Cheesecake Factory, Italianni's, Vips, It's Just Wings, Sazón, Chipotle. Una receta, 11 marcas.
+# Sin CAPTCHA. Plazo: 30 días naturales desde el consumo, dentro del mismo año.
+#
+# Probado a mano con facturas reales: Domino's DOMCTEAASE-10353 (17/11) y DOMCTEAASE-10463 (29/11).
+# Selectores tomados de esas corridas. Falta una corrida completa con el motor para marcarla verificada.
+#
+# Aprendizajes:
+# - Ticket = "No de Ticket" (9 dígitos); Tienda = número de tienda del ticket (5 dígitos, "TIENDA 11634").
+# - Separa Nombre(s) y Apellidos (persona física).
+# - La FORMA DE PAGO la toma Alsea del ticket; no se puede elegir. Si el ticket dice "Efectivo"
+#   aunque se pagó con tarjeta al repartidor, la factura sale con 01.
+# - "Enviar" emite de inmediato. Luego aparecen 2 enlaces Alsea.Viewer: 1º PDF, 2º XML.
+nombre: interfactura
+estado: borrador
+variables:
+  url: https://alsea.interfactura.com/RegistroDocumento.aspx
+  marca: Dominos     # Starbucks, BurgerKing, Chilis, PFC, CCF, Italiannis, Vips, IJW, SAZONE, CHIPOTLE
+pasos:
+  - ir: "{url}?opc={marca}"
+  - captcha: ["iframe[src*='recaptcha/api2/anchor']", "img[src*='captcha' i]"]
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+      "#ticket": "{ticket.folio}"
+      "#tienda": "{ticket.sucursal_codigo}"
+      "#dtFecha": "{ticket.fecha|fecha_dmy}"
+  - clic: "button[type=submit] >> visible=true"
+  - esperar: 4
+  - error_si_texto: ["[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
+                     "[^.]*no existe[^.]*", "[^.]*incorrect[oa][^.]*", "[^.]*fuera de (tiempo|plazo)[^.]*"]
+  - seleccionar: {"#persona": "FISICA"}
+  - llenar:
+      "#nombres": "{perfil.nombres}"
+      "#apellidos": "{perfil.apellidos}"
+      "#codigoPostal": "{perfil.cp}"
+      "#correoElectronico": "{perfil.correo}"
+  - seleccionar: {"#regimenFiscal": "{perfil.regimen}"}
+  - esperar: 2
+  - seleccionar: {"#usoCfdi": "{perfil.uso_cfdi}"}
+
+emitir:
+  - clic: "button[type=submit]:has-text('Enviar') >> visible=true"
+  - esperar_texto: ["La factura le será enviada", "error", "Error"]
+  - error_si_texto: ["[^.]*[Ee]rror[^.]*"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "a[href*='Alsea.Viewer'] >> nth=0", modo: enlace}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "a[href*='Alsea.Viewer'] >> nth=1", modo: enlace}

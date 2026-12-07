@@ -1,0 +1,61 @@
+# Chedraui / Selecto Chedraui — MasFacturaWeb (Masteredi), versión vieja (ASP.NET).
+# ASISTIDA: código de seguridad de imagen que escribe el usuario en la app.
+# Plazo: mes de compra + 10 días del mes siguiente.
+# Probado a mano con factura real: LF-1126239 ($582, 17/11).
+#
+# Aprendizajes:
+# - RFC en dos campos: 10 caracteres + homoclave (3).
+# - Num. Ticket = FOLIO del ticket sin espacios (20 dígitos: aammdd + hhmm + sucursal + terminal + transacción).
+#   Ojo con la lectura: un 5 leído como 6 da "Formato de ticket no válido" (nos pasó).
+# - Si el RFC ya facturó antes, precarga nombre, régimen y domicilio; para un RFC nuevo exige domicilio completo.
+# - Detalle del ticket: "La venta corresponde a" = Otros (dispara postback) y Uso CFDI.
+# - La FORMA DE PAGO la pone Chedraui; en nuestra prueba salió 08 (vales) aunque se pagó con débito.
+# - "Generar Factura" emite. La descarga se hace en "Consultar Factura" (RFC + fecha de hoy + monto), sin captcha.
+nombre: chedraui
+estado: borrador
+pasos:
+  - ir: https://www.masfacturaweb.com.mx/chedraui/chedraui_mfw.aspx
+  - clic: "#btnClose"
+    opcional: true
+  - clic: "#imbCrearFactura_span"      # necesita clic real (un click() por JS no hace el postback)
+  - llenar:
+      "#txtRFC": "{perfil.rfc|rfc_base}"
+      "#txtHomoCve": "{perfil.rfc|homoclave}"
+      "#txtNumTicket": "{ticket.folio_largo|sin_espacios}"
+  - captcha_usuario: {imagen: "#imgCaptcha", campo: "#txtCodigo"}
+  - clic: "#imgSiguiente_span"
+  - esperar: 5
+  - error_si_texto: ["Error:[^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*", "[^.]*c[oó]digo[^.]*incorrect[oa][^.]*"]
+  - clic: "#btnClose"
+    opcional: true
+  # Datos del cliente: vienen precargados si el RFC ya facturó en Chedraui
+  - exigir_js:
+      codigo: "!!document.getElementById('txtCalle') && document.getElementById('txtCalle').value.trim() !== ''"
+      mensaje: "Chedraui pide domicilio completo para un RFC nuevo: la primera factura se hace a mano"
+  - llenar:
+      "#txtEmail": "{perfil.correo}"
+      "#txtEmail2": "{perfil.correo}"
+  - seleccionar: {"#DdlRegimen": "{perfil.regimen}"}
+  - clic: "#imgAlta_span"
+  - esperar: 5
+  - seleccionar: {"#ddlTipoVenta": "Otros"}
+  - esperar: 4
+  - seleccionar: {"#ddlUsoCfdi": "{perfil.uso_cfdi}"}
+  - exigir_js:
+      codigo: "document.getElementById('txtTotal').value.replace(/[$,]/g, '') === '{ticket.total|monto2}'"
+      mensaje: "el total del portal no coincide con el ticket ({ticket.total|monto2})"
+
+emitir:
+  - clic: "#imgFacturar_span"
+  - esperar_texto: ["Su factura fue procesada"]
+  - clic: "#imgConsultaCFDICab_span"
+  - llenar:
+      "#txtRFCCon": "{perfil.rfc|rfc_base}"
+      "#txtHomoCveCon": "{perfil.rfc|homoclave}"
+      "#txtFechaCon": "{hoy|fecha_ymd_diagonal}"
+      "#txtMontoCon": "{ticket.total|monto2}"
+  - clic: "#imgAceptarCon_span"
+  - esperar: 5
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "#gdvFile_ctl02_ibtnXML", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#gdvFile_ctl02_ibtnPDF", modo: clic}

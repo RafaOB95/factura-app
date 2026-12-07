@@ -1,0 +1,69 @@
+# Sanborns / Sanborns Café — portal propio (Ionic/Angular).
+# ASISTIDA: código de seguridad de imagen (data:image) que escribe el usuario en la app.
+# Plazo oficial: 7 días (en la prueba aceptó uno de 10 días).
+# Probado a mano con factura real: FTDA-11261629 ($130, 17/11).
+#
+# Aprendizajes:
+# - Facturar Ahora → RFC → BUSCAR. Si el RFC ya facturó, precarga nombre, correo, CP, régimen y uso.
+# - Datos de compra: Número de ticket (18 dígitos) + Importe. Admite varios tickets (botón +).
+# - "FACTURAR" NO emite todavía: abre un modal de FORMA DE PAGO (sí se elige aquí) → Aceptar →
+#   confirmación "¿Está seguro que los datos son correctos?" con el resumen → "Si" EMITE.
+# - Al emitir manda la factura al correo y muestra iconos pdf.png / xml.png que descargan data: URLs.
+nombre: sanborns
+estado: borrador
+variables:
+  # Clic en el elemento visible cuyo texto (sin acentos ni mayúsculas) es exactamente `txt`
+  clic_texto: >-
+    ((sel, txt) => { const n = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g,'').trim().toLowerCase();
+      const el = [...document.querySelectorAll(sel)].reverse().find(e => e.offsetParent !== null && n(e.innerText) === n(txt));
+      if (!el) return false; el.click(); return true; })
+  # Asigna el valor de un ion-select (Ionic emite ionChange solo)
+  ion_valor: >-
+    ((name, v) => { const s = document.querySelector('ion-select[name="' + name + '"]');
+      if (!s) return false; s.value = v; s.dispatchEvent(new CustomEvent('ionChange', {detail: {value: v}})); return true; })
+pasos:
+  - ir: https://facturaelectronica.sanborns.com.mx/
+  - clic: "texto=Facturar Ahora"
+  # (Ids revisados el 2026-12-03: el portal cambió de diseño desde noviembre y ahora usa ids fijos)
+  - escribir: {"#buscar-rfc input": "{perfil.rfc}"}
+  - clic: "ion-button:has-text('Buscar')"
+  - esperar: 5
+  - escribir:
+      "#fact-razon input": "{perfil.nombre}"
+      "#fact-email input": "{perfil.correo}"
+      "#fact-email2 input": "{perfil.correo}"
+      "#fact-cp input": "{perfil.cp}"
+  - exigir_js:
+      codigo: "{ion_valor}('regimenFiscal', '{perfil.regimen}') && {ion_valor}('usoFactura', '{perfil.uso_cfdi}')"
+      mensaje: "Sanborns no aceptó el régimen o el uso de CFDI"
+  - escribir:
+      "input[name=idt0]": "{ticket.folio}"
+      "input[name=idc0]": "{ticket.total|entero_si_cabe}"
+  - captcha_usuario: {imagen: "img[src^='data:image']", campo: "#txt-captcha"}
+  - clic: "texto=FACTURAR"
+  - esperar: 3
+  - error_si_texto: ["[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
+                     "[^.]*c[oó]digo[^.]*incorrect[oa][^.]*", "[^.]*fuera del? (tiempo|plazo)[^.]*"]
+  # Modal de forma de pago
+  - clic: "xpath=//*[contains(normalize-space(text()),'Forma de Pago')]/following::ion-select[1]"
+  - esperar: 1
+  - exigir_js:
+      codigo: "{clic_texto}('ion-item, ion-select-option, button, .select-interface-option, ion-radio, ion-label', '{ticket.forma_pago_sat|forma_pago_texto}')"
+      mensaje: "Sanborns no ofrece la forma de pago {ticket.forma_pago_sat|forma_pago_texto}"
+  - esperar: 1
+  - clic: "texto=Aceptar"
+  - esperar_texto: "Está seguro que los datos son correctos"
+  - verificar_texto: "{perfil.rfc}"
+  - verificar_texto: "{perfil.uso_cfdi}"
+
+emitir:
+  - exigir_js:
+      codigo: "{clic_texto}('button, ion-button', 'Si')"
+      mensaje: "no apareció el botón para confirmar"
+  - esperar_texto: ["La factura se emitió exitosamente", "error"]
+  - error_si_texto: ["[^.]*[Ee]rror[^.]*"]
+  - clic: "texto=OK"
+    opcional: true
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "img[src$='xml.png']", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "img[src$='pdf.png']", modo: clic}

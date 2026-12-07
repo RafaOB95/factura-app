@@ -1,0 +1,11 @@
+# Costco — portal propio. Sin CAPTCHA. Plazo: hasta el cierre del ejercicio fiscal.
+nombre: costco
+estado: borrador
+pasos:
+  - ir: https://www3.costco.com.mx/facturacion
+  - llenar:
+      "label=Ticket / Orden": "{ticket.folio}"
+      "label=Total pagado": "{ticket.total|monto2}"
+      "label=RFC": "{perfil.rfc}"
+  - clic: "texto=Continuar"
+  - pendiente: "faltan los pasos después de Continuar"

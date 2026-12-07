@@ -1,0 +1,13 @@
+# MasFacturaWeb (Masteredi), versión nueva — Farmacias del Ahorro. Sin CAPTCHA.
+# (La versión vieja de Chedraui sí tiene CAPTCHA de imagen: va por flujo asistido.)
+nombre: masfacturaweb_v2
+estado: borrador
+variables:
+  base: https://fahorro.masfacturaweb.com.mx
+pasos:
+  - ir: "{base}/creafactura"
+  - captcha: ["img[src*='captcha' i]", "iframe[src*='recaptcha/api2/anchor']"]
+  - llenar:
+      "label=RFC": "{perfil.rfc}"
+      "label=ITU": "{ticket.folio}"              # con guiones, tal como viene
+  - pendiente: "faltan los pasos después de RFC + ITU: completar con un ticket real"

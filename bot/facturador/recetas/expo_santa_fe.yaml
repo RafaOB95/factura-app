@@ -1,0 +1,49 @@
+# Expo Santa Fe — estacionamiento. Portal propio, sin CAPTCHA. Solo el mes en curso.
+# Probado a mano con factura real: FEW-59698 ($135, 17/11).
+#
+# Aprendizajes:
+# - Folio = "BOLETO NUM" completo (p. ej. 26EXPEB08004011864) + importe. Admite varios boletos.
+# - Pide RFC → si no está registrado, muestra un alta de cliente ("El R.F.C. no esta registrado")
+#   y luego "Confirmar datos". Si ya está registrado, salta directo a confirmar.
+# - "Generar Factura" emite y manda la factura al correo del cliente.
+# - Descargas: javascript:descargaXML(id) / descargaPDF(id) → navegan a un archivo.
+#   El PDF viene con un BOM (EF BB BF) antes de %PDF: el worker lo limpia al guardar.
+nombre: expo_santa_fe
+estado: borrador
+pasos:
+  - ir: https://estacionamientoexpoexposantafe.com.mx/
+  - llenar:
+      "input[name=folio]": "{ticket.folio}"
+      "input[name=importe]": "{ticket.total|monto2}"
+  - clic: "button:has-text('Validar')"
+  - esperar: 4
+  - error_si_texto: ["Boleto facturado", "[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
+                     "[^.]*no (es )?v[aá]lido[^.]*", "[^.]*mes en curso[^.]*"]
+  - verificar_texto: "{ticket.folio}"
+  - clic: "button:has-text('Continuar')"
+  - llenar: {"input[name=rfc]": "{perfil.rfc}"}
+  - clic: "button:has-text('Buscar')"
+  - esperar: 4
+  # Alta de cliente, solo la primera vez para ese RFC
+  - llenar:
+      "[name=nombre]": "{perfil.nombre}"
+      "[name=codigo]": "{perfil.cp}"
+      "[name=email]": "{perfil.correo}"
+    si_texto: "no esta registrado"
+  - seleccionar: {"[name=regimenfiscal]": "{perfil.regimen}"}
+    si_texto: "no esta registrado"
+  - seleccionar: {"[name=usocfdi]": "{perfil.uso_cfdi}"}
+    si_texto: "no esta registrado"
+  - clic: "button:has-text('Añadir cliente')"
+    si_texto: "no esta registrado"
+  - esperar: 3
+  - clic: "button:has-text('Confirmar datos')"
+  - esperar: 4
+  - verificar_texto: "{ticket.total|monto2}"
+
+emitir:
+  - clic: "button:has-text('Generar Factura')"
+  - esperar_texto: ["Factura generada"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "a:has-text('Descargar XML')", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "a:has-text('Descargar PDF')", modo: clic}

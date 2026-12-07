@@ -1,0 +1,10 @@
+# Office Depot — portal propio. Sin CAPTCHA. Número de ticket ITU de hasta 30 caracteres.
+nombre: office_depot
+estado: borrador
+pasos:
+  - ir: https://facturacion.officedepot.com.mx/#/invoices
+  - llenar:
+      "label=Número de ticket (ITU)": "{ticket.folio}"
+      "label=Monto": "{ticket.total|monto2}"
+  - clic: "texto=Validar y Continuar"
+  - pendiente: "faltan los pasos 2 (datos fiscales) y 3 (descarga)"

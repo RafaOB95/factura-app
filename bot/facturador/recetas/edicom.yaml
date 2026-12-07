@@ -1,0 +1,43 @@
+# Edicom — "Plataforma de recuperación de documentos" (verificado el 2026-11-09 con Cinemex)
+# Tiene reCAPTCHA invisible: en un navegador normal pasa solo; en servidor puede bloquear.
+# Si se bloquea, el motor devuelve requiere_usuario y la factura pasa al flujo asistido.
+nombre: edicom
+estado: verificada
+variables:
+  base: https://webportal.edicomgroup.com/customers
+  cliente: cinemex
+
+pasos:
+  - ir: "{base}/{cliente}/search.htm"
+  - clic: "texto=Comenzar"
+  - llenar:
+      "label=N° ticket": "{ticket.folio}"
+      "label=Fecha": "{ticket.fecha}"
+      "label=Complejo": "{ticket.sucursal_codigo}"
+      "label=Monto": "{ticket.total|monto2}"
+  - marcar: "input[type=checkbox]"        # aceptar términos de uso del portal
+  - clic: "texto=Validar"
+  - esperar_texto: ["Encontrado", "no encontrado", "No se ha encontrado"]
+  - error_si_texto: ["no (se ha )?encontrado[^.]*", "ya ha sido facturado[^.]*"]
+  - clic: "texto=Siguiente"
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "name=razonsocial": "{perfil.nombre}"
+      "name=cp": "{perfil.cp}"
+  - llenar: {"name=email": "{perfil.correo}"}     # el portal envía la factura a este correo
+    si: perfil.correo
+  - seleccionar:
+      "name=regimenFiscal": "{perfil.regimen}"
+      "name=cfdiUse": "{perfil.uso_cfdi}"
+  - error_si_texto: ["El [A-Za-zó ]+ no es válido para el RFC[^.]*"]
+  - clic: "texto=Siguiente"
+  - esperar_texto: "Verifique que los siguientes datos"
+  - verificar_texto: "{perfil.rfc}"
+
+emitir:
+  - clic: "texto=Siguiente"
+  - esperar_texto: ["Finalizado con éxito", "error"]
+  - error_si_texto: ["error[^.]*"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml.zip": {selector: "texto=Descargar fuente", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "texto=Descargar PDF", modo: clic}

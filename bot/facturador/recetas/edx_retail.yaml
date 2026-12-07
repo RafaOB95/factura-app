@@ -1,0 +1,14 @@
+# EDX Retail (e-facturate.com) — Farmacias Benavides. Sin CAPTCHA. Asistente de 4 pasos.
+nombre: edx_retail
+estado: borrador
+variables:
+  base: https://e-facturate.com
+  cliente: benavides
+pasos:
+  - ir: "{base}/{cliente}/"
+  - llenar:
+      "#ticket": "{ticket.folio}"
+      "#txt_total": "{ticket.total|monto2}"
+      "#txt_rfccliente": "{perfil.rfc}"
+  - clic: "texto=Siguiente"
+  - pendiente: "faltan los pasos 2 (datos fiscales) a 4 (descarga)"

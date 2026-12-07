@@ -1,0 +1,51 @@
+# Solución Factible — portal "Autofactura" (verificado de punta a punta el 2026-11-08 con Centro Santa Fe)
+# Lo usan varios comercios; cambia solo el "slug" de la URL.
+nombre: solucion_factible
+estado: verificada
+variables:
+  base: https://solucionfactible.com/facturacion
+  slug: centrosantafe
+
+pasos:
+  - ir: "{base}/{slug}/m/generate.jsp"
+  - captcha: ["iframe[src*='recaptcha/api2/anchor']", "img[src*='captcha' i]"]
+
+  # Datos fiscales: el régimen y el uso de CFDI se cargan al salir del campo RFC
+  - llenar: {"name=rfc": "{perfil.rfc}"}
+  - esperar: 2
+  - llenar:
+      "name=razon_social": "{perfil.nombre}"
+      "name=codigo_postal": "{perfil.cp}"
+  - seleccionar:
+      "name=regimenFiscal": "{perfil.regimen}"
+      "xpath=//*[normalize-space(text())='Uso CFDI*']/following::select[1]": "{perfil.uso_cfdi}"
+
+  # Referencia = número de recibo SIN diagonal (no el código de facturación impreso)
+  - llenar:
+      "#txt_ticket": "{ticket.folio|sin_diagonal|sin_espacios}"
+      "#txt_fecha": "{ticket.fecha}"
+      "#txt_importe": "{ticket.total|entero_si_cabe}"
+  - clic: "texto=Buscar Referencia"
+  - esperar: 3
+  - error_si_texto: ["El ticket \\[[^\\]]*\\] no fue encontrado[^.]*", "ya fue facturad[oa][^.]*", "Ha ocurrido un error[^.]*"]
+  - leer: {subtotal: "Subtotal\\s*\\$\\s*([\\d.,]+)", total_portal: "Total\\s*\\$\\s*([\\d.,]+)"}
+  - verificar_texto: "{ticket.total|monto2}"
+
+# Punto de no retorno: solo con emitir=True
+emitir:
+  - clic: "#btn_generar_factura"
+  - esperar_texto: "verificar sus datos"
+  - clic: "texto=Aceptar"
+  - esperar_texto: ["Se ha creado la factura", "Ha ocurrido un error"]
+  - error_si_texto: ["Ha ocurrido un error[^.]*"]
+  - leer: {folio: "folio (\\d+) y serie (\\w+)"}
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "a[title='Descargar PDF']", modo: enlace}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "a[title='Descargar XML']", modo: enlace}
+  # Envío por correo desde el portal (solo si el perfil tiene correo)
+  - llenar: {"xpath=//*[starts-with(normalize-space(text()),'e-mail')]/following::input[1]": "{perfil.correo}"}
+    si: perfil.correo
+  - clic: "texto=Enviar"
+    si: perfil.correo
+  - esperar: 2
+    si: perfil.correo

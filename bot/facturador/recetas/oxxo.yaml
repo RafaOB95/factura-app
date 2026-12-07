@@ -1,0 +1,68 @@
+# OXXO — portal propio (JSF / PrimeFaces). Sin CAPTCHA. Solo el mes en curso.
+# Probado a mano con facturas reales: 10/11 ($52) y 29/11 ($140.50).
+#
+# Aprendizajes:
+# - La fecha es un calendario de solo lectura: hay que abrirlo y elegir el día. Si se escribe por
+#   JS, el servidor responde ConcurrentModificationException.
+# - Folio = "Fol_Vta"; ID de venta = "ID=" (p. ej. 10MEX50JCT1); total con 2 decimales.
+# - Validar Ticket → aparece una palomita (img valida) en la tabla → Continuar.
+# - Régimen y Uso CFDI son selectOneMenu de PrimeFaces (se eligen por su widget); Uso se carga
+#   después del régimen. Domicilio no es obligatorio (CFDI 4.0 solo usa el CP).
+# - La forma de pago la pone OXXO. A veces redondea el total un centavo (140.50 → 140.51).
+# - "Generar Factura" a veces falla en su servidor (ConcurrentModificationException) sin emitir;
+#   el segundo intento funcionó. Por seguridad la receta NO reintenta: si falla, pasa a revisión.
+# - Después: Enviar correo (form:emailEnv) / Descargar PDF / Descargar XML (descargas normales).
+nombre: oxxo
+estado: borrador
+variables:
+  # Elige en un selectOneMenu de PrimeFaces la opción cuyo texto contiene `txt` (sin acentos ni mayúsculas).
+  # (Las variables se insertan tal cual: aquí las llaves son sencillas.)
+  elegir_pf: >-
+    ((w, txt) => { const n = s => s.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+      const sel = document.getElementById(w.id + '_input');
+      const op = [...sel.options].find(o => n(o.text).includes(n(txt)));
+      if (!op) return false; w.selectValue(op.value); return true; })
+pasos:
+  - ir: https://www4.oxxo.com:9443/facturacionElectronica-web/views/layout/inicio.do
+  - js: >-
+      document.querySelectorAll('.ui-dialog').forEach(e => {{ if (getComputedStyle(e).display !== 'none')
+        e.querySelector('.ui-dialog-titlebar-close')?.click(); }})
+  - clic: "[id='form:fecha_input']"
+  - clic: "xpath=//div[@id='ui-datepicker-div']//a[text()='{ticket.fecha|dia}']"
+  - escribir:
+      "[name='form:folio']": "{ticket.folio}"
+      "[name='form:venta']": "{ticket.id_venta}"
+      "[name='form:total']": "{ticket.total|monto2}"
+  - clic: "[id='form:validarTicket']"
+  - esperar: 6
+  - exigir_js:
+      codigo: "!!document.querySelector(\"[id='form:tblTickets'] img[src*='valida']\")"
+      mensaje: "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden, o ya fue facturado)"
+  - clic: "[id='form:continuar']"
+  - esperar: 4
+  - llenar:
+      "[name='form:rfc']": "{perfil.rfc}"
+  - esperar: 2
+  - llenar:
+      "[name='form:razon']": "{perfil.nombre}"
+      "[name='form:codigo']": "{perfil.cp}"
+  - exigir_js:
+      codigo: "{elegir_pf}(widget_form_selectOneMenuRegFis, '{perfil.regimen|regimen_nombre}')"
+      mensaje: "OXXO no ofrece el régimen {perfil.regimen}"
+  - esperar: 3
+  - exigir_js:
+      codigo: "{elegir_pf}(widget_form_selectOneMenuCFDI, '{perfil.uso_cfdi|uso_nombre}')"
+      mensaje: "OXXO no ofrece el uso de CFDI {perfil.uso_cfdi} para ese régimen"
+  - esperar: 2
+
+emitir:
+  - clic: "[id='form:generarFactura']"
+  - esperar_texto: ["Envía o descarga tu factura"]
+  - llenar: {"[id='form:emailEnv']": "{perfil.correo}"}
+    si: perfil.correo
+  - clic: "button:has-text('Enviar correo')"
+    si: perfil.correo
+  - esperar: 4
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "button:has-text('Descargar XML')", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "button:has-text('Descargar PDF')", modo: clic}

@@ -1,0 +1,12 @@
+# Pegaso Tecnología — Farmacia San Pablo. Sin CAPTCHA.
+nombre: pegaso
+estado: borrador
+variables:
+  url: https://emision-sanpablo-portal-auto-prod.pegasotecnologia.mx/
+pasos:
+  - ir: "{url}"
+  - llenar:
+      "placeholder=Indique el importe del ticket": "{ticket.total|monto2}"
+      "placeholder=Indique el número de su ticket": "{ticket.folio}"
+  - clic: "texto=Obtener Factura"
+  - pendiente: "faltan los pasos después de buscar el ticket"

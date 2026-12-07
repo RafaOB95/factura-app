@@ -1,0 +1,44 @@
+# NT Group "+invoice portal" — Toks (Grupo Gigante). Sin CAPTCHA.
+# VERIFICADA de punta a punta el 2026-11-17 (factura emitida: serie FFICTDFCAM folio 8426).
+#
+# Aprendizajes:
+# - El portal pide el bloque "Datos para Factura" del ticket (Ticket + Monto), NO el "Folio B 140285".
+# - Si el RFC ya facturó antes en Toks, precarga nombre, régimen, uso y CP; igual se sobrescriben.
+# - El correo se agrega como "chip": escribir y presionar Enter.
+# - "Generar factura" emite DE INMEDIATO, sin diálogo de confirmación.
+# - PDF y XML se descargan como blob (en el navegador visible).
+nombre: nt_group
+estado: verificada
+variables:
+  url: https://efactura.toks.com.mx/facturacion
+pasos:
+  - ir: "{url}"
+  - captcha: ["iframe[src*='recaptcha/api2/anchor']", "img[src*='captcha' i]"]
+  - llenar:
+      "[formcontrolname=referencia]": "{ticket.codigo_facturacion}"
+      "[formcontrolname=montoTotal]": "{ticket.total|monto2}"
+      "[formcontrolname=rfcReceptor]": "{perfil.rfc}"
+  - clic: "button[type=submit]:has-text('Iniciar facturación')"
+  - esperar_texto: ["Datos fiscales", "no encontrado", "no existe", "ya fue facturado"]
+  - error_si_texto: ["[^.]*no (fue )?encontrado[^.]*", "[^.]*no existe[^.]*", "[^.]*ya (fue|ha sido) facturado[^.]*"]
+  - llenar:
+      "[formcontrolname=rfc]": "{perfil.rfc}"
+      "[formcontrolname=nombre]": "{perfil.nombre}"
+      "[formcontrolname=domicilioFiscal]": "{perfil.cp}"
+  - seleccionar:
+      "[formcontrolname=regimenFiscal]": "{perfil.regimen}"
+      "[formcontrolname=usoCFDI]": "{perfil.uso_cfdi}"
+  - llenar: {"placeholder=Escribir email": "{perfil.correo}"}
+    si: perfil.correo
+  - tecla: {selector: "placeholder=Escribir email", tecla: Enter}
+    si: perfil.correo
+  - leer: {total_portal: "Total comprobante\\s*:\\s*\\$([\\d.,]+)", forma_pago: "Forma de Pago:\\s*(\\d+)"}
+  - verificar_texto: "Total comprobante : ${ticket.total|monto2}"
+
+emitir:
+  - clic: "texto=Generar factura"          # emite sin confirmación adicional
+  - esperar_texto: ["Gracias por facturar", "error"]
+  - error_si_texto: ["[^.]*error[^.]*"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "a:has-text('XML')", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "a:has-text('PDF')", modo: clic}

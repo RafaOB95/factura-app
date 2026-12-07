@@ -1,0 +1,24 @@
+# Power Sphere "Espacia" — estacionamientos (La Mexicana, Museo Antropología, Papalote, APS...).
+# Probado con factura real el 2026-11-17: serie F folio 26327, 2 tickets en UNA factura ($72.00).
+# Modo MANUAL por ahora: reCAPTCHA de casilla ("No soy un robot") en la portada. A diferencia de un
+# código de imagen, no se le puede reenviar al usuario: tendría que marcarlo en el navegador del bot.
+# La app le da al usuario el link y sus datos listos para copiar. El resto del flujo está documentado
+# abajo para cuando haya una forma asistida (p. ej. el usuario abre el portal desde la app).
+#
+# Aprendizajes:
+# - Varios tickets por factura ("Agregar Ticket"), pero solo UNA forma de pago por factura.
+# - Ticket = últimos 7 dígitos del recibo (2018001000001/0329037 → 0329037). Fecha con calendario MUI.
+# - El portal NO valida la forma de pago contra el ticket: hay que leerla bien del ticket.
+# - "Facturar" emite directo. PDF/XML son enlaces S3 firmados que se abren con window.open
+#   (capturar la URL y descargarla; fetch desde la página falla por CORS).
+nombre: powersphere
+estado: borrador
+modo: asistido
+max_tickets: 20
+variables:
+  url: https://espacia.powersphere.energy/
+  estacionamiento: La Mexicana
+pasos:
+  - ir: "{url}"
+  - captcha: ["iframe[src*='recaptcha/api2/anchor']"]
+  - pendiente: "selectores MUI (autocomplete, datepicker) por automatizar; flujo documentado arriba"
