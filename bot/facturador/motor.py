@@ -263,6 +263,16 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         if esperado not in texto_pagina(page):
             raise PortalError(f"el portal no muestra '{esperado}': los datos no cuadran con el ticket")
 
+    elif accion == "verificar_total":
+        # El portal debe mostrar el total del ticket en alguna de sus formas (1047.69 / 1,047.69 / 1047,69)
+        t = float(resolver("{ticket.total}", ctx))
+        formas = {f"{t:.2f}", f"{t:,.2f}", f"{t:.2f}".replace(".", ","),
+                  f"{t:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
+        if t.is_integer():
+            formas.add(str(int(t)))
+        if not any(f in texto_pagina(page).replace("\u00a0", " ") for f in formas):
+            raise PortalError(f"el portal no muestra el total {t:.2f}: los datos no cuadran con el ticket")
+
     elif accion == "leer":
         # Guarda un dato visible del portal: {folio: "con folio (\\d+) y serie (\\w+)"}
         t = texto_pagina(page)

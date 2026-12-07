@@ -207,14 +207,31 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
 
         with tempfile.TemporaryDirectory() as tmp:
-            receta = None
+            receta, auto = None, False
+            sin_confirmar = bool(perfil["emitir_sin_confirmar"])
+            if (aprendida and aprendida.get("estado") == "simulada" and not emitiendo and sin_confirmar):
+                # Ya se aprendió hasta antes de emitir y el usuario factura sin confirmar: emitir directo
+                conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
+                emitiendo = auto = True
             if not c or (aprendida and aprendida.get("estado") == "simulada" and emitiendo):
                 # Portal desconocido (o aprendido pero nunca emitido): lo maneja el agente con IA
                 c = c or {"clave": None, "nombre": t["datos"].get("comercio") or "comercio", "rfcs": [], "variables": {}}
+                nonlocal_auto = [False]
+
+                def autorizar_auto() -> bool:
+                    # El usuario pidió facturar sin confirmar: se marca autorizado justo antes de emitir
+                    if not perfil["emitir_sin_confirmar"]:
+                        return False
+                    conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
+                    nonlocal_auto[0] = True
+                    return True
                 res, receta_nueva, nombre = agente.facturar_con_agente(
                     cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
-                    log=lambda m: print(f"[{worker}] {m}", flush=True))
+                    log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto)
+                if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
+                    emitiendo = True
+                auto = (auto or nonlocal_auto[0]) and res.fase != "emitir"
                 if receta_nueva:
                     c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
             else:
@@ -225,23 +242,23 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     receta = motor.cargar_receta(recetas / f"{c['receta']}.yaml")
                     ticket = dict(t["datos"])
                 ticket["comercio"] = ticket.get("comercio") or c["nombre"]
+                # Facturar sin confirmar: con receta probada se emite en una sola pasada (un solo CAPTCHA)
+                if (not emitiendo and perfil["emitir_sin_confirmar"]
+                        and receta.get("estado") in ("verificada", "aprendida")):
+                    conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
+                    emitiendo = auto = True
                 res = motor.facturar(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
                                      headless=headless, variables=c["variables"], pedir_captcha=pedir)
 
                 # La receta aprendida ya no sirve (el portal cambió): el agente vuelve a aprenderla
-                if aprendida and res.estado == "incompleta" and not emitiendo and usar_agente:
+                if aprendida and res.estado == "incompleta" and (not emitiendo or auto) \
+                        and res.fase != "emitir" and usar_agente:
                     res, receta_nueva, nombre = agente.facturar_con_agente(
                         cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
                         pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True))
                     if receta_nueva:
                         c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
 
-                # Simulación OK y el usuario pidió facturar sin confirmar: se autoriza y se emite ya
-                if res.estado == "simulado" and perfil["emitir_sin_confirmar"] and receta.get("estado") == "verificada":
-                    conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
-                    emitiendo = True
-                    res = motor.facturar(receta, ticket, p, emitir=True, salida=Path(tmp),
-                                         headless=headless, variables=c["variables"])
 
             captura = None
             if res.captura and Path(res.captura).exists():
@@ -254,7 +271,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 return guardar_factura(conn, almacen, t, worker, perfil, c, res)
 
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
-            if res.fase == "emitir" or emitiendo:
+            # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
+            if res.fase == "emitir" or (emitiendo and not auto):
                 return terminar(conn, t, worker, "manual",
                                 f"falló durante la emisión ({res.estado}): {res.mensaje}. "
                                 "Revisar en el portal si la factura se generó.", captura)

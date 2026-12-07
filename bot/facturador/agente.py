@@ -401,6 +401,8 @@ class Agente:
         pasos = list(self.pasos)
         if url_inicial and not (pasos and "ir" in pasos[0]):
             pasos.insert(0, {"ir": url_inicial})
+        if not any("verificar_total" in x for x in pasos):
+            pasos.append({"verificar_total": True})   # candado antes de emitir al repetir la receta
         return {"nombre": f"aprendida_{_dominio(url_inicial) or 'portal'}", "estado": estado,
                 "origen": "agente", "portal": url_inicial, "extraer": dict(self.extraer),
                 "pasos": pasos, "emitir": list(self.pasos_emitir)}
@@ -419,9 +421,22 @@ def mensaje_para_cliente(msg: str, estado: str) -> str:
     return msg[:300]
 
 
+def total_cuadra(page, ticket: dict) -> bool:
+    """¿El portal muestra el total del ticket? (1047.69, 1,047.69 o 1047,69)"""
+    if ticket.get("total") in (None, ""):
+        return False
+    t = float(ticket["total"])
+    texto = page.inner_text("body").replace("\u00a0", " ")
+    formas = {f"{t:.2f}", f"{t:,.2f}", f"{t:.2f}".replace(".", ","), f"{t:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
+    if t.is_integer():
+        formas.add(f"{int(t)}")
+    return any(f in texto for f in formas)
+
+
 def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
                         receta_previa: dict | None = None, headless: bool = True,
-                        pedir_captcha=None, log=print) -> tuple[Resultado, dict | None, str | None]:
+                        pedir_captcha=None, log=print,
+                        autorizar: Callable[[], bool] | None = None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -450,8 +465,24 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                 estado, msg = ag.correr(page, fase="preparar", url_inicial=url, res=res)
                 nombre = ag.nombre_comercio
                 if estado == "simulado":
+                    url_rec = url or (ag.pasos[0].get("ir") if ag.pasos else None)
                     res.estado, res.mensaje = "simulado", "el portal reconoce el ticket: listo para facturar"
-                    return res, ag.receta("simulada", url or (ag.pasos[0].get("ir") if ag.pasos else None)), nombre
+                    # Emisión automática en la MISMA sesión (sin repetir CAPTCHA), solo si el total cuadra
+                    if autorizar and total_cuadra(page, ticket) and autorizar():
+                        res.fase = "emitir"
+                        ag._paso(page, ag.pasos_emitir[0], res, "emitir")
+                        ag.pasos_emitir = ag.pasos_emitir[:1]
+                        time.sleep(3)
+                        estado, msg = ag.correr(page, fase="emitir", url_inicial=url, res=res)
+                        if estado == "listo":
+                            res.estado, res.mensaje = "emitido", mensaje_para_cliente(msg, "emitido") if msg else "factura generada"
+                            rec = ag.receta("aprendida", url_rec)
+                            rec["nombre_comercio"] = nombre
+                            return res, rec, nombre
+                        res.estado = "rechazado" if estado == "rechazado" else "incompleta"
+                        res.mensaje = mensaje_para_cliente(msg, res.estado)
+                        return res, None, nombre
+                    return res, ag.receta("simulada", url_rec), nombre
                 res.estado = {"rechazado": "rechazado", "requiere_usuario": "requiere_usuario"}.get(estado, "incompleta")
                 res.mensaje = mensaje_para_cliente(msg, res.estado)
                 return res, None, nombre
@@ -464,6 +495,9 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             for paso in receta_previa["pasos"]:
                 motor.ejecutar_paso(page, paso, ag.ctx, res, salida)
             ag.pasos = list(receta_previa["pasos"])
+            if not total_cuadra(page, ag.ticket):
+                res.estado, res.mensaje = "rechazado", "el portal no muestra el total del ticket: revisa los datos"
+                return res, None, None
             res.fase = "emitir"
             for paso in receta_previa.get("emitir", [])[:1]:
                 ag._paso(page, paso, res, "emitir")
