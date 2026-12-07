@@ -246,7 +246,7 @@ function formCorregir(t) {
        <input class="mono" id="k_${k}" data-corr="${k}" type="text" autocomplete="off" value="${esc(d[k] ?? "")}"></label>`).join("");
   return `<div class="caja ${t.estado === "rechazado" ? "error" : "aviso"}">
       <p>${esc(t.mensaje || "Revisa los datos que leímos del ticket.")}</p>
-      <label class="campo${marca("comercio_clave")}" for="kCom">Comercio<select id="kCom"><option value="">Elige…</option>${opciones}</select></label>
+      <label class="campo${marca("comercio_clave")}" for="kCom">Comercio<select id="kCom"><option value="">No está en la lista: que el bot lo busque</option>${opciones}</select></label>
       ${campos}
       <div class="dos">
         <label class="campo${marca("fecha")}" for="kFecha">Fecha<input id="kFecha" type="date" max="${hoyISO()}" value="${esc(d.fecha || "")}"></label>
@@ -258,11 +258,10 @@ function formCorregir(t) {
 }
 
 async function confirmarTicket(t) {
-  const clave = $("kCom").value;
-  if (!clave) return toast("Elige el comercio.");
+  const clave = $("kCom").value;   // vacío = comercio nuevo: el bot busca el portal impreso en el ticket
   if (!$("kFecha").value || !$("kTotal").value) return toast("Falta la fecha o el total.");
   const c = comercios.find(x => x.clave === clave);
-  const datos = { ...(t.datos || {}), comercio_clave: clave, comercio: c?.nombre || "", fecha: $("kFecha").value,
+  const datos = { ...(t.datos || {}), comercio_clave: clave || undefined, comercio: c?.nombre || t.datos?.comercio || "", fecha: $("kFecha").value,
                   total: Number($("kTotal").value), faltan: [] };
   if (c?.rfcs?.[0]) datos.rfc_emisor = c.rfcs[0];
   if ($("kPago").value) datos.forma_pago_sat = $("kPago").value; else delete datos.forma_pago_sat;
