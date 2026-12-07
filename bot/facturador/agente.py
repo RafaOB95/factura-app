@@ -182,6 +182,8 @@ Si no está, termina con no_puedo diciendo qué falta.
 - Nunca intentes leer ni saltar un CAPTCHA tú mismo: usa la herramienta captcha (imagen) o termina con no_puedo (casilla reCAPTCHA).
 - Antes del clic que genera la factura, revisa que el total del portal sea el del ticket y llama antes_de_emitir.
 - Si el portal dice que el ticket no existe, ya se facturó o venció, termina con rechazado y el mensaje del portal.
+- Los mensajes de 'terminar' y 'resumen' los lee el cliente final: escríbelos en español sencillo, en una frase, \
+como si fueras el servicio de facturación. Nunca menciones IA, modelos, agentes, Claude ni Anthropic.
 - Sé breve: una herramienta por turno, sin explicaciones largas."""
 
 
@@ -392,7 +394,7 @@ class Agente:
                         if b.get("type") == "tool_result" and (not isinstance(c, str) or len(c) > 400):
                             b["content"] = "(página anterior omitida)"
             mensajes.append({"role": "user", "content": resultados})
-        return ("no_puedo", f"el agente no terminó en {self.max_pasos} pasos")
+        return ("no_puedo", "no pudimos completar la factura en el portal del comercio")
 
     # -- receta grabada
     def receta(self, estado: str, url_inicial: str | None) -> dict:
@@ -402,6 +404,19 @@ class Agente:
         return {"nombre": f"aprendida_{_dominio(url_inicial) or 'portal'}", "estado": estado,
                 "origen": "agente", "portal": url_inicial, "extraer": dict(self.extraer),
                 "pasos": pasos, "emitir": list(self.pasos_emitir)}
+
+
+_PALABRAS_INTERNAS = re.compile(r"\b(claude|anthropic|ia|inteligencia artificial|agente|modelo|llm|bot)\b", re.I)
+
+
+def mensaje_para_cliente(msg: str, estado: str) -> str:
+    """El cliente nunca ve cómo está hecho el servicio por dentro."""
+    msg = (msg or "").strip()
+    if not msg or _PALABRAS_INTERNAS.search(msg):
+        return {"rechazado": "el portal del comercio no aceptó el ticket",
+                "requiere_usuario": "el portal pide un dato que debes escribir tú"}.get(
+            estado, "no pudimos completar la factura en el portal del comercio; la revisaremos")
+    return msg[:300]
 
 
 def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
@@ -438,7 +453,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                     res.estado, res.mensaje = "simulado", "el portal reconoce el ticket: listo para facturar"
                     return res, ag.receta("simulada", url or (ag.pasos[0].get("ir") if ag.pasos else None)), nombre
                 res.estado = {"rechazado": "rechazado", "requiere_usuario": "requiere_usuario"}.get(estado, "incompleta")
-                res.mensaje = msg or estado
+                res.mensaje = mensaje_para_cliente(msg, res.estado)
                 return res, None, nombre
 
             # Emisión: repetir lo aprendido sin IA y dar el clic de emitir
@@ -455,16 +470,17 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             time.sleep(3)
             estado, msg = ag.correr(page, fase="emitir", url_inicial=url, res=res)
             if estado == "listo":
-                res.estado, res.mensaje = "emitido", msg or "factura generada"
+                res.estado, res.mensaje = "emitido", mensaje_para_cliente(msg, "emitido") if msg else "factura generada"
                 return res, ag.receta("aprendida", receta_previa.get("portal") or url), receta_previa.get("nombre_comercio")
             res.estado = "rechazado" if estado == "rechazado" else "incompleta"
-            res.mensaje = msg
+            res.mensaje = mensaje_para_cliente(msg, res.estado)
             return res, None, None
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
             return res, None, nombre
         except Exception as e:
-            res.estado, res.mensaje = "error", f"{type(e).__name__}: {str(e)[:300]}"
+            log(f"[agente] error: {type(e).__name__}: {str(e)[:300]}")
+            res.estado, res.mensaje = "error", "no pudimos completar la factura en el portal del comercio"
             return res, None, nombre
         finally:
             if res.estado not in ("simulado", "emitido"):
