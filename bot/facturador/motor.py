@@ -200,6 +200,10 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             opciones = el.evaluate("s => [...s.options].map(o => [o.value, o.text])")
             elegida = next((o[0] for o in opciones if o[0] == v or o[0].endswith(":" + v)
                             or o[1].strip().startswith(v) or o[1].strip().startswith(f"({v})")), None)
+            if elegida is None and len(v) >= 4:
+                # Portales que muestran solo el nombre ("Personas Físicas con Actividades Empresariales...")
+                nv = _normal(v)
+                elegida = next((o[0] for o in opciones if nv in _normal(o[1])), None)
             if elegida is None:
                 raise PortalError(f"el portal no ofrece la opción '{v}' en {sel}")
             el.select_option(elegida)
@@ -336,6 +340,11 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         raise RecetaIncompleta(f"acción desconocida en la receta: {accion}")
 
     res.bitacora.append(f"ok {accion}")
+
+
+def _normal(s: str) -> str:
+    import unicodedata
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()).strip()
 
 
 def _url_abs(page: Page, href: str) -> str:

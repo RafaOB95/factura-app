@@ -27,7 +27,7 @@ from typing import Callable
 import psycopg
 from psycopg.rows import dict_row
 
-from facturador import motor
+from facturador import motor, agente
 from . import cfdi
 from .almacen import desde_entorno
 
@@ -52,6 +52,11 @@ def rutear(conn, t: dict) -> dict | None:
         c = conn.execute("select * from comercios where activo and %s = any(rfcs)", (rfc,)).fetchone()
         if c:
             return c
+    dominio = agente._dominio(t["datos"].get("portal"))
+    if dominio:
+        c = conn.execute("select * from comercios where activo and dominio = %s", (dominio,)).fetchone()
+        if c:
+            return c
     nombre = " " + re.sub(r"[^a-z0-9áéíóúñ' ]", " ", (t["datos"].get("comercio") or "").lower()) + " "
     mejor = None
     for c in conn.execute("select * from comercios where activo").fetchall():
@@ -74,9 +79,43 @@ def lector_por_defecto(foto: bytes) -> tuple[dict, list[str]]:
         f.write(foto)
         f.flush()
         datos = lector.leer(f.name)
-    datos.pop("_texto", None)
+    datos["texto"] = "\n".join(datos.pop("_texto", []))[:4000]
     alertas = [NOMBRE_CAMPO.get(k, k.replace("_", " ")) for k in datos.get("faltan", [])]
     return datos, alertas
+
+
+def agente_disponible() -> bool:
+    return bool(os.environ.get("ANTHROPIC_API_KEY")) and os.environ.get("AGENTE", "1") != "0"
+
+
+def cliente_ia():
+    import anthropic
+    return anthropic.Anthropic()
+
+
+def _slug(s: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "_", s).strip("_")[:40] or "comercio"
+
+
+def guardar_aprendida(conn, t: dict, c: dict, receta: dict, nombre: str | None) -> dict:
+    """Crea o actualiza el comercio con la receta que aprendió el agente y le asigna el ticket."""
+    dominio = agente._dominio(receta.get("portal"))
+    nombre = nombre or receta.get("nombre_comercio") or c.get("nombre") or dominio or "Comercio"
+    receta["nombre_comercio"] = nombre
+    clave = c.get("clave") or _slug(dominio or nombre)
+    alias = sorted({a for a in (nombre.lower(), dominio) if a})
+    conn.execute("""insert into comercios (clave, nombre, alias, modo, receta_json, origen, dominio)
+                    values (%s, %s, %s, 'auto', %s, 'agente', %s)
+                    on conflict (clave) do update set receta_json = excluded.receta_json,
+                        dominio = coalesce(comercios.dominio, excluded.dominio)""",
+                 (clave, nombre, alias, json.dumps(receta, ensure_ascii=False), dominio))
+    datos = {**t["datos"], "comercio": t["datos"].get("comercio") or nombre}
+    conn.execute("update tickets set comercio_clave = %s, datos = %s where id = %s",
+                 (clave, json.dumps(datos, ensure_ascii=False, default=str), t["id"]))
+    t["datos"] = datos
+    return conn.execute("select * from comercios where clave = %s", (clave,)).fetchone()
 
 
 def hay_que_leer(t: dict) -> bool:
@@ -131,6 +170,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             conn.execute("""update tickets set datos = %s, alertas = %s,
                             comercio_clave = coalesce(comercio_clave, %s) where id = %s""",
                          (json.dumps(datos, ensure_ascii=False, default=str), alertas, clave, t["id"]))
+            if alertas == [NOMBRE_CAMPO["comercio_clave"]] and agente_disponible() and (
+                    datos.get("portal") or datos.get("texto")):
+                alertas = []   # el agente buscará el portal con lo impreso en el ticket
             if alertas:
                 return terminar(conn, t, worker, "leido",
                                 "No pudimos leer " + " ni ".join(alertas) + ". Revísalo y confirma.")
@@ -141,33 +183,59 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
         # 2. ¿A qué comercio y con qué receta?
         c = rutear(conn, t)
-        if not c:
+        usar_agente = agente_disponible()
+        if not c and not usar_agente:
             return terminar(conn, t, worker, "manual", "comercio sin receta todavía")
-        if t["comercio_clave"] != c["clave"]:
+        if c and t["comercio_clave"] != c["clave"]:
             conn.execute("update tickets set comercio_clave = %s where id = %s", (c["clave"], t["id"]))
-        if c["modo"] == "manual" or not c["receta"]:
+        if c and not c.get("receta_json") and (c["modo"] == "manual" or not c["receta"]):
             return terminar(conn, t, worker, "manual",
                             c["nota"] or "este comercio no tiene facturación automática")
-
-        perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
-        receta = motor.cargar_receta(recetas / f"{c['receta']}.yaml")
-        ticket = {**t["datos"], "comercio": t["datos"].get("comercio") or c["nombre"]}
         if not t["uso_cfdi"]:
             return terminar(conn, t, worker, "rechazado", "falta elegir el uso del CFDI para este ticket")
+
+        perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
         p = {k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}
         p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
-        pedir = pedir_captcha_factory(conn, almacen, t) if c["modo"] == "asistido" else None
+        aprendida = (c or {}).get("receta_json")
+        pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
 
         with tempfile.TemporaryDirectory() as tmp:
-            res = motor.facturar(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
-                                 headless=headless, variables=c["variables"], pedir_captcha=pedir)
+            receta = None
+            if not c or (aprendida and aprendida.get("estado") == "simulada" and emitiendo):
+                # Portal desconocido (o aprendido pero nunca emitido): lo maneja el agente con IA
+                c = c or {"clave": None, "nombre": t["datos"].get("comercio") or "comercio", "rfcs": [], "variables": {}}
+                res, receta_nueva, nombre = agente.facturar_con_agente(
+                    cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
+                    receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
+                    log=lambda m: print(f"[{worker}] {m}", flush=True))
+                if receta_nueva:
+                    c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
+            else:
+                if aprendida:
+                    receta = aprendida
+                    ticket = agente.aplicar_extraer(receta, t["datos"])
+                else:
+                    receta = motor.cargar_receta(recetas / f"{c['receta']}.yaml")
+                    ticket = dict(t["datos"])
+                ticket["comercio"] = ticket.get("comercio") or c["nombre"]
+                res = motor.facturar(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
+                                     headless=headless, variables=c["variables"], pedir_captcha=pedir)
 
-            # Simulación OK y el usuario pidió facturar sin confirmar: se autoriza y se emite ya
-            if res.estado == "simulado" and perfil["emitir_sin_confirmar"] and receta.get("estado") == "verificada":
-                conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
-                emitiendo = True
-                res = motor.facturar(receta, ticket, p, emitir=True, salida=Path(tmp),
-                                     headless=headless, variables=c["variables"])
+                # La receta aprendida ya no sirve (el portal cambió): el agente vuelve a aprenderla
+                if aprendida and res.estado == "incompleta" and not emitiendo and usar_agente:
+                    res, receta_nueva, nombre = agente.facturar_con_agente(
+                        cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
+                        pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True))
+                    if receta_nueva:
+                        c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
+
+                # Simulación OK y el usuario pidió facturar sin confirmar: se autoriza y se emite ya
+                if res.estado == "simulado" and perfil["emitir_sin_confirmar"] and receta.get("estado") == "verificada":
+                    conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
+                    emitiendo = True
+                    res = motor.facturar(receta, ticket, p, emitir=True, salida=Path(tmp),
+                                         headless=headless, variables=c["variables"])
 
             captura = None
             if res.captura and Path(res.captura).exists():
@@ -212,6 +280,9 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
                              total_ticket=float(t["total"]) if t["total"] is not None else None)
     if comercio["rfcs"] and c.emisor_rfc not in comercio["rfcs"]:
         problemas.append(f"emisor {c.emisor_rfc} no es {comercio['nombre']}")
+    if comercio.get("clave") and comercio.get("origen") == "agente" and not comercio["rfcs"] and c.emisor_rfc:
+        # Comercio aprendido: el RFC real sale de su primera factura (el del ticket puede venir mal leído)
+        conn.execute("update comercios set rfcs = %s where clave = %s", ([c.emisor_rfc], comercio["clave"]))
 
     base = f"facturas/{t['user_id']}/{c.uuid}"
     xml_path = almacen.subir(f"{base}.xml", contenido, "application/xml")

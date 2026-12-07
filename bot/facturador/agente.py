@@ -1,0 +1,477 @@
+"""
+Agente para portales que el bot todavía no conoce.
+
+Claude (API de Anthropic) mira la página como texto, decide qué llenar y en qué hacer clic.
+Cada acción se convierte en un paso de receta del motor y se ejecuta con el motor, así que lo
+que el agente hace una vez queda grabado como receta y la siguiente vez se repite SIN IA.
+
+Reglas de seguridad (las mismas del motor):
+  - En modo simulación el agente se detiene justo antes del botón que genera la factura.
+  - Solo emite cuando el usuario ya autorizó (emitir=True).
+  - Los datos del cliente se escriben con plantillas ({perfil.rfc}, {ticket.total}...), nunca a mano,
+    para que la receta aprendida sirva para cualquier usuario y no filtre datos de uno a otro.
+  - Los CAPTCHA de imagen los resuelve el usuario en la app; los de casilla (reCAPTCHA) → manual.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import time
+import unicodedata
+from pathlib import Path
+from typing import Any, Callable
+
+from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+from . import motor
+from .motor import Resultado, PortalError, RequiereUsuario, RecetaIncompleta
+
+MODELO = os.environ.get("AGENTE_MODELO", "claude-sonnet-5-5")
+MAX_PASOS = int(os.environ.get("AGENTE_MAX_PASOS", "40"))
+
+# --------------------------------------------------------------------------- lo que ve el agente
+
+OBSERVAR_JS = r"""
+() => {
+  const visible = el => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  };
+  const limpio = t => (t || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const etiqueta = el => {
+    if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l) return limpio(l.innerText); }
+    const l = el.closest('label'); if (l) return limpio(l.innerText);
+    if (el.getAttribute('aria-label')) return limpio(el.getAttribute('aria-label'));
+    // texto inmediatamente anterior (muchos portales ponen la etiqueta en un <td> o <span> vecino)
+    let p = el.previousElementSibling, n = 0;
+    while (p && n < 3) { if (limpio(p.innerText)) return limpio(p.innerText); p = p.previousElementSibling; n++; }
+    const padre = el.parentElement && el.parentElement.previousElementSibling;
+    return padre ? limpio(padre.innerText) : '';
+  };
+  const unico = sel => { try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; } };
+  const selector = el => {
+    if (el.id && !/\d{4,}|^[0-9]/.test(el.id) && unico('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
+    const nm = el.getAttribute('name');
+    if (nm && unico(`[name="${nm}"]`)) return `name=${nm}`;
+    const tag = el.tagName.toLowerCase();
+    const txt = limpio(el.innerText || el.value);
+    if (['button', 'a'].includes(tag) || el.type === 'button' || el.type === 'submit') {
+      if (txt && txt.length < 40) return `texto=${txt}`;
+    }
+    // ruta CSS con nth-of-type
+    const partes = [];
+    let e = el;
+    while (e && e.nodeType === 1 && e !== document.body) {
+      let p = e.tagName.toLowerCase();
+      if (e.id && unico('#' + CSS.escape(e.id))) { partes.unshift('#' + CSS.escape(e.id)); break; }
+      const hermanos = [...(e.parentElement ? e.parentElement.children : [])].filter(x => x.tagName === e.tagName);
+      if (hermanos.length > 1) p += `:nth-of-type(${hermanos.indexOf(e) + 1})`;
+      partes.unshift(p);
+      e = e.parentElement;
+    }
+    return partes.join(' > ');
+  };
+  const els = [...document.querySelectorAll(
+    'input, select, textarea, button, a[href], [role=button], [onclick], img[src*="captcha" i], img[id*="captcha" i], img[src^="data:image"], iframe')]
+    .filter(visible).filter(el => !(el.tagName === 'INPUT' && el.type === 'hidden'));
+  const lista = [];
+  els.slice(0, 150).forEach((el, i) => {
+    const tag = el.tagName.toLowerCase();
+    const d = {ref: 'e' + i, sel: selector(el), tag};
+    if (el.type) d.type = el.type;
+    const et = etiqueta(el); if (et) d.label = et;
+    if (el.placeholder) d.placeholder = limpio(el.placeholder);
+    if (tag === 'select') d.opciones = [...el.options].slice(0, 40).map(o => limpio(o.text) + ' [' + o.value + ']');
+    else if (['input', 'textarea'].includes(tag) && !['button', 'submit'].includes(el.type)) {
+      if (el.type === 'checkbox' || el.type === 'radio') d.marcado = el.checked; else d.valor = limpio(el.value);
+    } else if (tag === 'img') d.src = (el.getAttribute('src') || '').slice(0, 60);
+    else if (tag === 'iframe') d.src = (el.getAttribute('src') || '').slice(0, 80);
+    else d.texto = limpio(el.innerText || el.value || el.title);
+    if (tag === 'a') d.href = (el.getAttribute('href') || '').slice(0, 100);
+    if (el.disabled) d.deshabilitado = true;
+    lista.push(d);
+  });
+  return {url: location.href, titulo: document.title, texto: (document.body.innerText || '').replace(/\n{3,}/g, '\n\n').slice(0, 3500), elementos: lista};
+}
+"""
+
+
+def observar(page) -> dict:
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=10_000)
+    except PWTimeout:
+        pass
+    return page.evaluate(OBSERVAR_JS)
+
+
+def describir(obs: dict) -> str:
+    lineas = [f"URL: {obs['url']}", f"Título: {obs['titulo']}", "", "TEXTO DE LA PÁGINA:", obs["texto"], "",
+              "ELEMENTOS (usa el ref):"]
+    for e in obs["elementos"]:
+        d = {k: v for k, v in e.items() if k not in ("ref", "sel")}
+        lineas.append(f"[{e['ref']}] " + json.dumps(d, ensure_ascii=False))
+    return "\n".join(lineas)
+
+
+# --------------------------------------------------------------------------- herramientas
+
+HERRAMIENTAS = [
+    {"name": "ir", "description": "Abre una URL.",
+     "input_schema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+    {"name": "llenar", "description": "Escribe en un campo de texto. 'valor' debe ser una plantilla de los DATOS "
+     "(p. ej. '{perfil.rfc}', '{ticket.total|monto2}', '{ticket.fecha|fecha_dmy}') o una constante que sería igual "
+     "para cualquier cliente. Usa teclear=true si el campo ignora el texto pegado.",
+     "input_schema": {"type": "object", "properties": {
+         "ref": {"type": "string"}, "valor": {"type": "string"}, "teclear": {"type": "boolean"}},
+         "required": ["ref", "valor"]}},
+    {"name": "seleccionar", "description": "Elige una opción de un <select>. 'valor' es una plantilla de los DATOS "
+     "(p. ej. '{perfil.regimen}', '{perfil.uso_cfdi}', '{ticket.forma_pago_sat|forma_pago_texto}') o una constante "
+     "(el value o el texto de la opción). El motor acepta la opción cuyo value sea igual o cuyo texto contenga el valor.",
+     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}, "valor": {"type": "string"}},
+                      "required": ["ref", "valor"]}},
+    {"name": "marcar", "description": "Marca una casilla o un radio (p. ej. aceptar términos, 'Persona física').",
+     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}}, "required": ["ref"]}},
+    {"name": "clic", "description": "Hace clic en un botón o enlace que NO genera la factura (buscar, validar, "
+     "siguiente, continuar, cerrar aviso). Para el botón que genera/timbra la factura usa antes_de_emitir.",
+     "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}}, "required": ["ref"]}},
+    {"name": "esperar", "description": "Espera unos segundos a que la página cargue.",
+     "input_schema": {"type": "object", "properties": {"segundos": {"type": "number"}}, "required": ["segundos"]}},
+    {"name": "dato_del_ticket", "description": "Registra un dato que el portal pide y que está en el TEXTO DEL TICKET "
+     "pero no en los DATOS (p. ej. número de tienda, transacción, código de facturación). Da un nombre corto y una "
+     "expresión regular (Python) con UN grupo que lo saque del texto del ticket. Después úsalo como '{ticket.nombre}'.",
+     "input_schema": {"type": "object", "properties": {
+         "nombre": {"type": "string"}, "patron": {"type": "string"}}, "required": ["nombre", "patron"]}},
+    {"name": "captcha", "description": "La página muestra un CAPTCHA de imagen (letras/números): se le muestra al "
+     "usuario y él escribe el código. ref_imagen = la imagen, ref_campo = donde va el código.",
+     "input_schema": {"type": "object", "properties": {
+         "ref_imagen": {"type": "string"}, "ref_campo": {"type": "string"}}, "required": ["ref_imagen", "ref_campo"]}},
+    {"name": "ver_pantalla", "description": "Devuelve una captura de la página si el texto no basta para entenderla.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "antes_de_emitir", "description": "Llámalo cuando el portal ya aceptó el ticket y el SIGUIENTE clic "
+     "genera/timbra la factura (botón Facturar, Generar factura, Timbrar, Confirmar). ref = ese botón. "
+     "resumen = lo que muestra el portal (comercio, total, datos fiscales) para confirmar que todo cuadra.",
+     "input_schema": {"type": "object", "properties": {
+         "ref": {"type": "string"}, "resumen": {"type": "string"}, "nombre_comercio": {"type": "string"}},
+         "required": ["ref", "resumen", "nombre_comercio"]}},
+    {"name": "descargar", "description": "Descarga el XML o el PDF de la factura ya emitida.",
+     "input_schema": {"type": "object", "properties": {
+         "ref": {"type": "string"}, "tipo": {"type": "string", "enum": ["xml", "pdf", "zip"]}},
+         "required": ["ref", "tipo"]}},
+    {"name": "terminar", "description": "Termina. estado: 'listo' (factura emitida y descargada, o enviada al correo), "
+     "'rechazado' (el portal no reconoce el ticket, ya fue facturado o venció; pon el mensaje del portal), "
+     "'no_puedo' (falta un dato, reCAPTCHA de casilla, pide crear cuenta, no hay portal...).",
+     "input_schema": {"type": "object", "properties": {
+         "estado": {"type": "string", "enum": ["listo", "rechazado", "no_puedo"]}, "mensaje": {"type": "string"}},
+         "required": ["estado", "mensaje"]}},
+]
+
+SISTEMA = """Eres el bot de autofacturación de una app mexicana. Tu trabajo: en el portal de facturación del comercio, \
+pedir la factura CFDI 4.0 de un ticket a nombre del cliente y descargar el XML y el PDF.
+
+Cómo trabajar:
+- Usa SOLO los DATOS que te doy. Escribe los datos del cliente y del ticket con plantillas ({perfil.rfc}, {ticket.total}...), \
+nunca escribiendo el valor a mano: lo que hagas se guarda como receta para otros clientes.
+- Filtros disponibles en plantillas: monto2 (2 decimales), entero_si_cabe, fecha_dmy (dd/mm/aaaa), fecha_ymd_diagonal, \
+sin_espacios, sin_diagonal, sin_guiones, sin_ceros, mayus, rfc_base, homoclave, regimen_nombre, uso_nombre, forma_pago_texto, dia.
+- Si el portal pide un dato del ticket que no está en los DATOS, búscalo en el TEXTO DEL TICKET y regístralo con dato_del_ticket. \
+Si no está, termina con no_puedo diciendo qué falta.
+- Persona física si el RFC del cliente tiene 13 caracteres; moral si tiene 12.
+- Cierra avisos de cookies o promociones si estorban. No crees cuentas ni inicies sesión: si el portal lo exige, termina con no_puedo.
+- Nunca intentes leer ni saltar un CAPTCHA tú mismo: usa la herramienta captcha (imagen) o termina con no_puedo (casilla reCAPTCHA).
+- Antes del clic que genera la factura, revisa que el total del portal sea el del ticket y llama antes_de_emitir.
+- Si el portal dice que el ticket no existe, ya se facturó o venció, termina con rechazado y el mensaje del portal.
+- Sé breve: una herramienta por turno, sin explicaciones largas."""
+
+
+# --------------------------------------------------------------------------- utilidades
+
+def _sin_acentos(s: str) -> str:
+    return unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()
+
+
+def valores_sensibles(ticket: dict, perfil: dict) -> list[str]:
+    """Valores del cliente/ticket que NO deben quedar escritos literalmente en una receta."""
+    vals = [perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "correo")]
+    vals += [ticket.get(k) for k in ("folio", "id_venta", "codigo_facturacion", "tc", "tr")]
+    if ticket.get("total") not in (None, ""):
+        t = float(ticket["total"])
+        vals += [f"{t:.2f}", str(t)]
+    return [str(v) for v in vals if v not in (None, "") and len(str(v)) >= 3]
+
+
+def _tiene_literal_sensible(valor: str, sensibles: list[str]) -> str | None:
+    if "{" in valor:
+        return None
+    for s in sensibles:
+        if s and s.lower() in valor.lower():
+            return s
+    return None
+
+
+def _dominio(url: str | None) -> str | None:
+    if not url:
+        return None
+    m = re.search(r"(?:https?://)?(?:www\.)?([a-z0-9\-\.]+\.[a-z]{2,})", url.lower())
+    return m.group(1) if m else None
+
+
+def aplicar_extraer(receta: dict, ticket: dict) -> dict:
+    """Llena datos del ticket que la receta sabe sacar del texto (OCR) del ticket."""
+    t = dict(ticket)
+    for nombre, patron in (receta.get("extraer") or {}).items():
+        if t.get(nombre):
+            continue
+        m = re.search(patron, t.get("texto", ""), re.I | re.M)
+        if m:
+            t[nombre] = (m.group(1) if m.groups() else m.group(0)).strip()
+    return t
+
+
+# --------------------------------------------------------------------------- el agente
+
+class Agente:
+    """
+    cliente: objeto con .messages.create(...) (anthropic.Anthropic o uno falso para pruebas).
+    """
+
+    def __init__(self, cliente, *, ticket: dict, perfil: dict, salida: Path,
+                 pedir_captcha: Callable[[bytes], str | None] | None = None,
+                 log: Callable[[str], None] = print, modelo: str = MODELO, max_pasos: int = MAX_PASOS):
+        self.cliente, self.modelo, self.max_pasos = cliente, modelo, max_pasos
+        self.ticket, self.perfil, self.salida = dict(ticket), perfil, salida
+        self.pedir_captcha, self.log = pedir_captcha, log
+        self.sensibles = valores_sensibles(ticket, perfil)
+        self.pasos: list[dict] = []        # lo que se grabará como receta (antes de emitir)
+        self.pasos_emitir: list[dict] = []  # clic de emitir + descargas
+        self.extraer: dict[str, str] = {}
+        self.nombre_comercio: str | None = None
+        self.ctx = {"ticket": self.ticket, "perfil": perfil, "_pedir_captcha": pedir_captcha,
+                    "hoy": time.strftime("%Y-%m-%d")}
+
+    # -- datos que ve el modelo
+    def _datos(self) -> str:
+        visibles = {k: v for k, v in self.ticket.items() if k not in ("texto", "faltan", "lector", "capturado_por")}
+        p = {k: self.perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "uso_cfdi", "correo")}
+        return ("DATOS (plantilla = valor):\n"
+                + "\n".join(f"{{perfil.{k}}} = {v}" for k, v in p.items() if v)
+                + "\n" + "\n".join(f"{{ticket.{k}}} = {v}" for k, v in visibles.items() if v not in (None, ""))
+                + "\n\nTEXTO DEL TICKET (OCR, puede tener errores de lectura):\n" + (self.ticket.get("texto") or "(no disponible)"))
+
+    # -- ejecutar una acción del modelo como paso de receta
+    def _paso(self, page, paso: dict, res: Resultado, fase: str):
+        motor.ejecutar_paso(page, paso, self.ctx, res, self.salida)
+        (self.pasos if fase == "preparar" else self.pasos_emitir).append(paso)
+
+    def _herramienta(self, page, nombre: str, a: dict, refs: dict, res: Resultado, fase: str):
+        """Devuelve (texto_para_el_modelo, fin) donde fin es None o ('simulado'|'listo'|'rechazado'|'no_puedo', msg)."""
+        def sel(r):
+            if r not in refs:
+                raise ValueError(f"no existe el ref {r}; vuelve a mirar la página")
+            return refs[r]
+
+        if nombre == "ir":
+            self._paso(page, {"ir": a["url"]}, res, fase)
+        elif nombre in ("llenar", "seleccionar"):
+            valor = str(a["valor"])
+            lit = _tiene_literal_sensible(valor, self.sensibles)
+            if lit:
+                return (f"No escribas '{lit}' a mano: usa la plantilla de los DATOS que corresponda.", None)
+            motor.resolver(valor, self.ctx)   # valida la plantilla antes de tocar la página
+            if nombre == "seleccionar":
+                self._paso(page, {"seleccionar": {sel(a["ref"]): valor}}, res, fase)
+            elif a.get("teclear"):
+                self._paso(page, {"escribir": {sel(a["ref"]): valor}}, res, fase)
+            else:
+                self._paso(page, {"llenar": {sel(a["ref"]): valor}}, res, fase)
+        elif nombre == "marcar":
+            el = motor.localizar(page, sel(a["ref"]))
+            if el.get_attribute("type") in ("checkbox", "radio"):
+                self._paso(page, {"marcar": sel(a["ref"])}, res, fase)
+            else:
+                self._paso(page, {"clic": sel(a["ref"])}, res, fase)
+        elif nombre == "clic":
+            self._paso(page, {"clic": sel(a["ref"])}, res, fase)
+            time.sleep(1.5)
+        elif nombre == "esperar":
+            s = min(float(a.get("segundos", 2)), 10)
+            self._paso(page, {"esperar": s}, res, fase)
+        elif nombre == "dato_del_ticket":
+            m = re.search(a["patron"], self.ticket.get("texto", ""), re.I | re.M)
+            if not m:
+                return ("Ese patrón no encuentra nada en el texto del ticket.", None)
+            v = (m.group(1) if m.groups() else m.group(0)).strip()
+            self.ticket[a["nombre"]] = v
+            self.extraer[a["nombre"]] = a["patron"]
+            self.sensibles.append(v) if len(v) >= 3 else None
+            return (f"Registrado {{ticket.{a['nombre']}}} = {v}", None)
+        elif nombre == "captcha":
+            self._paso(page, {"captcha_usuario": {"imagen": sel(a["ref_imagen"]), "campo": sel(a["ref_campo"])}}, res, fase)
+        elif nombre == "ver_pantalla":
+            return ("__captura__", None)
+        elif nombre == "antes_de_emitir":
+            self.nombre_comercio = a.get("nombre_comercio")
+            boton = sel(a["ref"])
+            if fase == "preparar":
+                res.datos["resumen_portal"] = a.get("resumen", "")
+                self.pasos_emitir = [{"clic": boton}]
+                return ("", ("simulado", a.get("resumen", "")))
+            return ("Ya estás en la fase de emisión: descarga los archivos o termina.", None)
+        elif nombre == "descargar":
+            if fase != "emitir":
+                return ("Todavía no se ha emitido la factura.", None)
+            destino = f"factura.{a['tipo']}"
+            r = sel(a["ref"])
+            el = motor.localizar(page, r)
+            href = el.get_attribute("href") or ""
+            modo = "enlace" if href and not href.startswith(("javascript", "#")) else "clic"
+            # Enlace: se baja con la sesión del navegador; si falla, con fetch dentro de la página;
+            # si no es enlace, se espera la descarga al hacer clic.
+            modos = ["enlace", "src", "clic"] if modo == "enlace" else ["clic", "popup"]
+            for i, m in enumerate(modos):
+                try:
+                    self._paso(page, {"descargar": {destino: {"selector": r, "modo": m}}}, res, fase)
+                    break
+                except Exception:
+                    if i == len(modos) - 1:
+                        raise
+            return (f"Descargado {destino}.", None)
+        elif nombre == "terminar":
+            return ("", (a["estado"], a.get("mensaje", "")))
+        else:
+            return (f"Herramienta desconocida: {nombre}", None)
+        return ("ok", None)
+
+    # -- bucle principal
+    def correr(self, page, *, fase: str, url_inicial: str | None, res: Resultado) -> tuple[str, str]:
+        if fase == "preparar":
+            instruccion = (f"Factura este ticket. Portal impreso en el ticket: {url_inicial or '(no viene; deduce la URL de facturación del comercio)'}.\n"
+                           "Llega hasta justo antes de generar la factura y llama antes_de_emitir.")
+        else:
+            instruccion = ("El cliente autorizó la factura y ya se hizo clic en el botón para generarla. "
+                           "Confirma en la página que se generó, descarga el XML y el PDF con descargar, y termina con listo. "
+                           "Si el portal solo la envía por correo, termina con listo y dilo en el mensaje.")
+        mensajes: list[dict] = [{"role": "user", "content": self._datos() + "\n\n" + instruccion + "\n\n" + describir(obs := observar(page))}]
+        refs = {e["ref"]: e["sel"] for e in obs["elementos"]}
+
+        for n in range(self.max_pasos):
+            r = self.cliente.messages.create(
+                model=self.modelo, max_tokens=1024, tools=HERRAMIENTAS,
+                system=[{"type": "text", "text": SISTEMA, "cache_control": {"type": "ephemeral"}}],
+                messages=mensajes)
+            mensajes.append({"role": "assistant", "content": r.content})
+            usos = [b for b in r.content if getattr(b, "type", None) == "tool_use"]
+            if not usos:
+                mensajes.append({"role": "user", "content": "Usa una herramienta."})
+                continue
+            resultados, fin = [], None
+            for u in usos:
+                self.log(f"[agente] {u.name} {json.dumps(u.input, ensure_ascii=False)[:160]}")
+                try:
+                    texto, fin = self._herramienta(page, u.name, u.input, refs, res, fase)
+                except (PortalError, RecetaIncompleta, ValueError, PWTimeout) as e:
+                    texto, fin = f"Falló: {str(e)[:300]}", None
+                except RequiereUsuario as e:
+                    return ("requiere_usuario", str(e))
+                if fin:
+                    return fin
+                if texto == "__captura__":
+                    img = base64.b64encode(page.screenshot()).decode()
+                    contenido = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}}]
+                else:
+                    obs = observar(page)
+                    refs = {e["ref"]: e["sel"] for e in obs["elementos"]}
+                    contenido = (texto + "\n\n" if texto and texto != "ok" else "") + describir(obs)
+                resultados.append({"type": "tool_result", "tool_use_id": u.id, "content": contenido})
+            # Solo la observación más reciente va completa: las anteriores se resumen para ahorrar tokens
+            for m in mensajes:
+                if m["role"] == "user" and isinstance(m["content"], list):
+                    for b in m["content"]:
+                        c = b.get("content") if isinstance(b, dict) else None
+                        if b.get("type") == "tool_result" and (not isinstance(c, str) or len(c) > 400):
+                            b["content"] = "(página anterior omitida)"
+            mensajes.append({"role": "user", "content": resultados})
+        return ("no_puedo", f"el agente no terminó en {self.max_pasos} pasos")
+
+    # -- receta grabada
+    def receta(self, estado: str, url_inicial: str | None) -> dict:
+        pasos = list(self.pasos)
+        if url_inicial and not (pasos and "ir" in pasos[0]):
+            pasos.insert(0, {"ir": url_inicial})
+        return {"nombre": f"aprendida_{_dominio(url_inicial) or 'portal'}", "estado": estado,
+                "origen": "agente", "portal": url_inicial, "extraer": dict(self.extraer),
+                "pasos": pasos, "emitir": list(self.pasos_emitir)}
+
+
+def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
+                        receta_previa: dict | None = None, headless: bool = True,
+                        pedir_captcha=None, log=print) -> tuple[Resultado, dict | None, str | None]:
+    """
+    Devuelve (resultado, receta_aprendida, nombre_comercio).
+
+    emitir=False: el agente navega y se detiene antes de emitir → estado 'simulado' + receta con pasos.
+    emitir=True:  repite los pasos de receta_previa con el motor (sin IA), hace clic en emitir y el agente
+                  descarga los archivos → estado 'emitido' + receta completa.
+    """
+    salida.mkdir(parents=True, exist_ok=True)
+    res = Resultado(estado="error", receta="agente")
+    url = ticket.get("portal")
+    if url and not url.startswith("http"):
+        url = "https://" + url.lstrip("/")
+    ag = Agente(cliente, ticket=aplicar_extraer(receta_previa or {}, ticket), perfil=perfil, salida=salida,
+                pedir_captcha=pedir_captcha, log=log)
+    ag.extraer.update((receta_previa or {}).get("extraer") or {})
+    nombre = None
+    with sync_playwright() as p:
+        nav = p.chromium.launch(headless=headless)
+        contexto = nav.new_context(accept_downloads=True, locale="es-MX")
+        page = contexto.new_page()
+        page.set_default_timeout(20_000)
+        try:
+            if not emitir:
+                if url:
+                    ag._paso(page, {"ir": url}, res, "preparar")
+                estado, msg = ag.correr(page, fase="preparar", url_inicial=url, res=res)
+                nombre = ag.nombre_comercio
+                if estado == "simulado":
+                    res.estado, res.mensaje = "simulado", "el portal reconoce el ticket: listo para facturar"
+                    return res, ag.receta("simulada", url or (ag.pasos[0].get("ir") if ag.pasos else None)), nombre
+                res.estado = {"rechazado": "rechazado", "requiere_usuario": "requiere_usuario"}.get(estado, "incompleta")
+                res.mensaje = msg or estado
+                return res, None, nombre
+
+            # Emisión: repetir lo aprendido sin IA y dar el clic de emitir
+            if not receta_previa:
+                res.estado, res.mensaje = "incompleta", "no hay pasos aprendidos para emitir"
+                return res, None, None
+            ag.ctx["ticket"] = ag.ticket
+            for paso in receta_previa["pasos"]:
+                motor.ejecutar_paso(page, paso, ag.ctx, res, salida)
+            ag.pasos = list(receta_previa["pasos"])
+            res.fase = "emitir"
+            for paso in receta_previa.get("emitir", [])[:1]:
+                ag._paso(page, paso, res, "emitir")
+            time.sleep(3)
+            estado, msg = ag.correr(page, fase="emitir", url_inicial=url, res=res)
+            if estado == "listo":
+                res.estado, res.mensaje = "emitido", msg or "factura generada"
+                return res, ag.receta("aprendida", receta_previa.get("portal") or url), receta_previa.get("nombre_comercio")
+            res.estado = "rechazado" if estado == "rechazado" else "incompleta"
+            res.mensaje = msg
+            return res, None, None
+        except RequiereUsuario as e:
+            res.estado, res.mensaje = "requiere_usuario", str(e)
+            return res, None, nombre
+        except Exception as e:
+            res.estado, res.mensaje = "error", f"{type(e).__name__}: {str(e)[:300]}"
+            return res, None, nombre
+        finally:
+            if res.estado not in ("simulado", "emitido"):
+                try:
+                    cap = salida / f"error_agente_{int(time.time())}.png"
+                    page.screenshot(path=str(cap), full_page=True)
+                    res.captura = res.captura or str(cap)
+                except Exception:
+                    pass
+            nav.close()
