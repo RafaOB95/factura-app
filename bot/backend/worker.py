@@ -85,12 +85,18 @@ def lector_por_defecto(foto: bytes) -> tuple[dict, list[str]]:
 
 
 def agente_disponible() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY")) and os.environ.get("AGENTE", "1") != "0"
+    """API key (producción) o la suscripción del dueño vía Claude Code (solo piloto personal)."""
+    if os.environ.get("AGENTE", "1") == "0":
+        return False
+    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
 
 
 def cliente_ia():
-    import anthropic
-    return anthropic.Anthropic()
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        import anthropic
+        return anthropic.Anthropic()
+    from facturador.cliente_pro import ClienteClaudeCode
+    return ClienteClaudeCode()
 
 
 def _slug(s: str) -> str:
