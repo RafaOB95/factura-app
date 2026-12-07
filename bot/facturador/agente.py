@@ -352,7 +352,8 @@ class Agente:
                            "Llega hasta justo antes de generar la factura y llama antes_de_emitir.")
         else:
             instruccion = ("El cliente autorizó la factura y ya se hizo clic en el botón para generarla. "
-                           "Confirma en la página que se generó, descarga el XML y el PDF con descargar, y termina con listo. "
+                           "Confirma en la página que se generó, descarga el PDF con descargar (es lo más importante) y, si hay un botón "
+                           "claro para el XML, descárgalo también; si el XML no sale a la primera, no insistas. Termina con listo. "
                            "Si el portal solo la envía por correo, termina con listo y dilo en el mensaje.")
         mensajes: list[dict] = [{"role": "user", "content": self._datos() + "\n\n" + instruccion + "\n\n" + describir(obs := observar(page))}]
         refs = {e["ref"]: e["sel"] for e in obs["elementos"]}

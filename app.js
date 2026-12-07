@@ -291,7 +291,7 @@ async function pintarHoja() {
   else if (t.estado === "subido") accion = `<div class="caja"><p>Leyendo tu ticket… Te avisamos aquí cuando la factura esté lista.</p></div>`;
   for (const f of fs) accion += `<div class="caja bien"><span class="etq">Factura ${esc((f.serie || "") + (f.folio || ""))}</span>
       <span class="uuid">${esc(f.uuid_sat)}</span>
-      <div class="descargas"><a class="btn" data-bajar="${f.pdf_path || ""}" href="#">PDF</a><a class="btn" data-bajar="${f.xml_path}" href="#">XML</a></div></div>`;
+      <div class="descargas"><a class="btn" data-bajar="${f.pdf_path || ""}" href="#">PDF</a>${f.xml_path ? `<a class="btn" data-bajar="${f.xml_path}" href="#">XML</a>` : ""}</div></div>`;
 
   $("capaHoja").innerHTML = `
     <div class="velo" data-cerrar></div>

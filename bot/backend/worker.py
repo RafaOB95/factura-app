@@ -295,11 +295,19 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     xml = next((Path(a) for a in res.archivos if a.lower().endswith((".xml", ".zip"))), None)
     pdf = next((Path(a) for a in res.archivos if a.lower().endswith(".pdf")), None)
-    if not xml:
-        return terminar(conn, t, worker, "manual", "se emitió pero no se descargó el XML: recuperarlo en el portal")
+    c = contenido = None
+    if xml:
+        try:
+            contenido = cfdi.extraer_xml(xml.read_bytes())
+            c = cfdi.leer(contenido)
+        except Exception as e:   # el portal dio otra cosa en lugar del XML
+            print(f"[{worker}] XML no válido ({type(e).__name__}): se usa el PDF", flush=True)
+            c = contenido = None
+    if c is None:
+        if pdf:
+            return guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf)
+        return terminar(conn, t, worker, "manual", "se emitió la factura pero no se pudo descargar: revisar en el portal")
 
-    contenido = cfdi.extraer_xml(xml.read_bytes())
-    c = cfdi.leer(contenido)
     problemas = cfdi.validar(c, rfc_receptor=perfil["rfc"], uso_cfdi=t["uso_cfdi"],
                              total_ticket=float(t["total"]) if t["total"] is not None else None)
     if comercio["rfcs"] and c.emisor_rfc not in comercio["rfcs"]:
@@ -319,12 +327,64 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict (uuid_sat) do nothing""",
         (t["id"], t["user_id"], c.uuid, c.serie, c.folio, c.emisor_rfc, c.emisor_nombre, c.receptor_rfc,
          c.uso_cfdi, c.subtotal, c.total, c.fecha or None, xml_path, pdf_path))
+    dueno = conn.execute("select ticket_id from facturas where uuid_sat = %s", (c.uuid,)).fetchone()
+    if not dueno or dueno["ticket_id"] != t["id"]:
+        return terminar(conn, t, worker, "manual", f"el folio fiscal {c.uuid} ya estaba registrado en otro ticket: revisar")
 
     exportar_local(t, comercio, contenido, pdf.read_bytes() if pdf else None)
 
     if problemas:
         return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas))
     return terminar(conn, t, worker, "facturado", f"factura {c.serie or ''}{c.folio or ''} UUID {c.uuid}")
+
+
+UUID_RE = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", re.I)
+RFC_RE = re.compile(r"\b[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}\b")
+
+
+def texto_pdf(pdf: Path) -> str:
+    from pypdf import PdfReader
+    return "\n".join((p.extract_text() or "") for p in PdfReader(str(pdf)).pages)
+
+
+def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> str:
+    """Sin XML: se valida el PDF (folio fiscal, RFC del cliente y total) y se guarda la factura."""
+    try:
+        texto = texto_pdf(pdf).upper()
+    except Exception as e:
+        return terminar(conn, t, worker, "manual", f"se emitió la factura pero el PDF no se pudo leer ({type(e).__name__})")
+    m = UUID_RE.search(texto)
+    problemas = []
+    if not m:
+        return terminar(conn, t, worker, "manual", "se emitió la factura pero el PDF no trae folio fiscal: revisar")
+    if perfil["rfc"].upper() not in texto.replace(" ", ""):
+        problemas.append("el PDF no trae el RFC del cliente")
+    total = float(t["total"]) if t["total"] is not None else None
+    if total is not None and not any(f in texto for f in (f"{total:,.2f}", f"{total:.2f}")):
+        problemas.append(f"el PDF no muestra el total {total:.2f}")
+    uuid = m.group(0).upper()
+    emisores = [r for r in RFC_RE.findall(texto.replace(" ", "")) if r != perfil["rfc"].upper()]
+    emisor = (comercio.get("rfcs") or [None])[0] or (emisores[0] if emisores else "DESCONOCIDO")
+
+    pdf_path = almacen.subir(f"facturas/{t['user_id']}/{uuid}.pdf", pdf.read_bytes(), "application/pdf")
+    conn.execute(
+        """insert into facturas (ticket_id, user_id, uuid_sat, emisor_rfc, emisor_nombre, receptor_rfc, uso_cfdi,
+                                 total, xml_path, pdf_path)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,null,%s) on conflict (uuid_sat) do nothing""",
+        (t["id"], t["user_id"], uuid, emisor, comercio.get("nombre"), perfil["rfc"], t["uso_cfdi"],
+         total or 0, pdf_path))
+    dueno = conn.execute("select ticket_id from facturas where uuid_sat = %s", (uuid,)).fetchone()
+    if not dueno or dueno["ticket_id"] != t["id"]:
+        return terminar(conn, t, worker, "manual", f"el folio fiscal {uuid} ya estaba registrado en otro ticket: revisar")
+    if comercio.get("clave") and comercio.get("origen") == "agente" and not comercio.get("rfcs") and emisores:
+        conn.execute("update comercios set rfcs = %s where clave = %s", ([emisores[0]], comercio["clave"]))
+    try:
+        exportar_local(t, comercio, None, pdf.read_bytes())
+    except Exception:
+        pass
+    if problemas:
+        return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas))
+    return terminar(conn, t, worker, "facturado", f"factura lista (PDF). Folio fiscal {uuid}")
 
 
 def nombre_archivo(t: dict, comercio: dict) -> str:
@@ -346,11 +406,13 @@ def exportar_local(t: dict, comercio: dict, xml: bytes, pdf: bytes | None) -> li
     while (carpeta / f"{base}.xml").exists():        # nunca sobrescribir otra factura
         n += 1
         base = f"{nombre_archivo(t, comercio)} ({n})"
-    hechos = [carpeta / f"{base}.xml"]
-    hechos[0].write_bytes(xml)
+    hechos = []
+    if xml:
+        hechos.append(carpeta / f"{base}.xml")
+        hechos[-1].write_bytes(xml)
     if pdf:
         hechos.append(carpeta / f"{base}.pdf")
-        hechos[1].write_bytes(pdf)
+        hechos[-1].write_bytes(pdf)
     return hechos
 
 
