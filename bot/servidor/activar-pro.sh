@@ -12,12 +12,16 @@ if [ ! -x "$CLAUDE" ]; then
   echo "Instalando Claude Code..."
   sudo -u factura -H bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
 fi
-echo
-echo "1) Abre el enlace que aparece abajo, inicia sesión con tu cuenta de Claude y autoriza."
-echo "2) Pega aquí el código que te da la página."
-echo "3) Al final se muestra un token que empieza con sk-ant-oat: cópialo (botón 'Copy from terminal')."
-echo
-sudo -u factura -H "$CLAUDE" setup-token
+if [ "$1" != "--solo-token" ]; then
+  echo
+  echo "1) Abre el enlace que aparece abajo, inicia sesión con tu cuenta de Claude y autoriza."
+  echo "2) Pega aquí el código que te da la página."
+  echo "3) Al final se muestra un token que empieza con sk-ant-oat: cópialo (botón 'Copy from terminal')."
+  echo "   (Si el enlace sale cortado: genera el token en tu Mac con 'claude setup-token' y corre este"
+  echo "    script con --solo-token)"
+  echo
+  sudo -u factura -H "$CLAUDE" setup-token
+fi
 echo
 echo "Pega el token que empieza con sk-ant-oat (no se mostrará):"
 read -rs TOKEN; echo
