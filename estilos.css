@@ -185,3 +185,4 @@ input[type=password] { font: inherit; font-size: 1rem; color: var(--ink); backgr
 details { margin: 4px 0 8px; }
 details summary { cursor: pointer; padding: 8px 0; color: var(--ink); }
 details[open] summary { margin-bottom: 6px; }
+.campo.falta input, .campo.falta select { border-color: var(--warn, #c77700); background: #fff8e8; }

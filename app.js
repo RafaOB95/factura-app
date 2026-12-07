@@ -235,6 +235,43 @@ function vPerfil() {
     <button class="btn full" data-salir>Cerrar sesión</button>`;
 }
 
+/* ------------------------------------------------------------------ corregir lo leído */
+function formCorregir(t) {
+  const d = { ...(t.datos || {}), ...(t._borrador || {}) }, clave = t._borrador?.comercio_clave ?? t.comercio_clave ?? "";
+  const faltan = new Set(d.faltan || []);
+  const marca = k => faltan.has(k) ? " falta" : "";
+  const opciones = comercios.map(c => `<option value="${c.clave}"${c.clave === clave ? " selected" : ""}>${esc(c.nombre)}</option>`).join("");
+  const campos = (CAMPOS[clave] || [["folio", "Folio o código de facturación", ""]]).map(([k, et, ay]) =>
+    `<label class="campo${marca(k)}" for="k_${k}">${et}${ay ? ` <span class="mini">· ${esc(ay)}</span>` : ""}
+       <input class="mono" id="k_${k}" data-corr="${k}" type="text" autocomplete="off" value="${esc(d[k] ?? "")}"></label>`).join("");
+  return `<div class="caja ${t.estado === "rechazado" ? "error" : "aviso"}">
+      <p>${esc(t.mensaje || "Revisa los datos que leímos del ticket.")}</p>
+      <label class="campo${marca("comercio_clave")}" for="kCom">Comercio<select id="kCom"><option value="">Elige…</option>${opciones}</select></label>
+      ${campos}
+      <div class="dos">
+        <label class="campo${marca("fecha")}" for="kFecha">Fecha<input id="kFecha" type="date" max="${hoyISO()}" value="${esc(d.fecha || "")}"></label>
+        <label class="campo${marca("total")}" for="kTotal">Total<input class="mono" id="kTotal" type="number" step="0.01" inputmode="decimal" value="${d.total ?? ""}"></label>
+      </div>
+      <label class="campo" for="kPago">Forma de pago<select id="kPago"><option value="">Como diga el ticket</option>
+        ${FORMAS_PAGO.map(([c, n]) => `<option value="${c}"${c === d.forma_pago_sat ? " selected" : ""}>${n}</option>`).join("")}</select></label>
+      <button class="btn prim full" data-confirmar>Confirmar y facturar</button></div>`;
+}
+
+async function confirmarTicket(t) {
+  const clave = $("kCom").value;
+  if (!clave) return toast("Elige el comercio.");
+  if (!$("kFecha").value || !$("kTotal").value) return toast("Falta la fecha o el total.");
+  const c = comercios.find(x => x.clave === clave);
+  const datos = { ...(t.datos || {}), comercio_clave: clave, comercio: c?.nombre || "", fecha: $("kFecha").value,
+                  total: Number($("kTotal").value), faltan: [] };
+  if (c?.rfcs?.[0]) datos.rfc_emisor = c.rfcs[0];
+  if ($("kPago").value) datos.forma_pago_sat = $("kPago").value; else delete datos.forma_pago_sat;
+  document.querySelectorAll("[data-corr]").forEach(i => { if (i.value.trim()) datos[i.dataset.corr] = i.value.trim(); });
+  const r = await sb.rpc("confirmar_ticket", { p_id: t.id, p_uso_cfdi: t.uso_cfdi || perfil?.uso_cfdi || null, p_datos: datos });
+  if (r.error) return toast("No se pudo confirmar: " + r.error.message);
+  Object.assign(t, r.data); pintar(); toast("Listo, lo estamos facturando");
+}
+
 /* ------------------------------------------------------------------ hoja de detalle */
 async function pintarHoja() {
   const t = tickets.find(x => x.id === abierto);
@@ -248,8 +285,11 @@ async function pintarHoja() {
       <img class="captcha-img" id="imgCap" alt="Código de seguridad">
       <label class="campo" for="hCap">Código<input class="mono" id="hCap" type="text" autocomplete="off" autocapitalize="characters"></label>
       <button class="btn prim full" data-captcha>Enviar código</button></div>`;
-  else if (t.estado === "rechazado" || t.estado === "manual" || t.estado === "error") accion = t.mensaje ? `<div class="caja ${t.estado === "rechazado" ? "error" : ""}"><p>${esc(t.mensaje)}</p></div>` : "";
-  else if (t.estado === "subido") accion = `<div class="caja"><p>Recibimos tu ticket. Te avisamos aquí cuando la factura esté lista.</p></div>`;
+  else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
+  else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
+      <button class="btn prim full" data-autorizar>Facturar</button></div>`;
+  else if (t.estado === "manual" || t.estado === "error") accion = t.mensaje ? `<div class="caja"><p>${esc(t.mensaje)}</p></div>` : "";
+  else if (t.estado === "subido") accion = `<div class="caja"><p>Leyendo tu ticket… Te avisamos aquí cuando la factura esté lista.</p></div>`;
   for (const f of fs) accion += `<div class="caja bien"><span class="etq">Factura ${esc((f.serie || "") + (f.folio || ""))}</span>
       <span class="uuid">${esc(f.uuid_sat)}</span>
       <div class="descargas"><a class="btn" data-bajar="${f.pdf_path || ""}" href="#">PDF</a><a class="btn" data-bajar="${f.xml_path}" href="#">XML</a></div></div>`;
@@ -265,7 +305,7 @@ async function pintarHoja() {
         </div>
         ${accion}
         <div class="papel"><dl>
-          ${Object.entries(d).filter(([k]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota"].includes(k)).map(([k, v]) =>
+          ${Object.entries(d).filter(([k]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota", "faltan", "lector", "portal"].includes(k)).map(([k, v]) =>
               k === "forma_pago_sat" ? fila("pago", (FORMAS_PAGO.find(f => f[0] === v) || [, v])[1])
               : fila(ETIQUETAS[k] || k.replace(/_/g, " "), v)).join("")}
           ${fila("uso", t.uso_cfdi)}${fila("nota", d.nota)}
@@ -349,6 +389,12 @@ document.addEventListener("change", async ev => {
     const guardado = leerFormTicket(); pintar(); restaurarFormTicket(guardado);
   }
   if (ev.target.id === "tCom") pintarCamposComercio();
+  if (ev.target.id === "kCom") {   // otro comercio pide otros números: rehacer el formulario sin perder lo escrito
+    const t = tickets.find(x => x.id === abierto); if (!t) return;
+    const b = { comercio_clave: ev.target.value, fecha: $("kFecha").value, total: $("kTotal").value, forma_pago_sat: $("kPago").value };
+    document.querySelectorAll("[data-corr]").forEach(i => b[i.dataset.corr] = i.value);
+    t._borrador = b; pintarHoja();
+  }
 });
 const leerFormTicket = () => { const o = {}; document.querySelectorAll("#fTicket input, #fTicket select, #fTicket textarea").forEach(i => o[i.id] = i.value); return o; };
 const restaurarFormTicket = o => { if ($("tCom")) { $("tCom").value = o.tCom || ""; pintarCamposComercio(); }
@@ -374,6 +420,13 @@ document.addEventListener("click", async ev => {
   if (el.dataset.bajar !== undefined) {
     ev.preventDefault(); if (!el.dataset.bajar) return toast("Ese archivo no está disponible.");
     const u = await urlFirmada(el.dataset.bajar); if (u) window.open(u, "_blank"); return;
+  }
+  if ("confirmar" in el.dataset && t) return confirmarTicket(t);
+  if ("autorizar" in el.dataset && t) {
+    el.disabled = true;
+    const r = await sb.rpc("autorizar_emision", { p_id: t.id });
+    if (r.error) { el.disabled = false; return toast("No se pudo: " + r.error.message); }
+    Object.assign(t, r.data); pintar(); return toast("Facturando…");
   }
   if ("captcha" in el.dataset && t) {
     const c = $("hCap").value.trim(); if (!c) return toast("Escribe el código que ves en la imagen.");
