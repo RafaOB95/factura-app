@@ -546,4 +546,4 @@ async function alEntrar(session) {
 sb.auth.onAuthStateChange((_e, session) => { if ((session?.user?.id || null) !== (usuario?.id || null)) alEntrar(session); });
 sb.auth.getSession().then(({ data }) => alEntrar(data.session));
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
