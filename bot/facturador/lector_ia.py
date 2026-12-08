@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,7 +38,7 @@ def _limpiar(d: dict) -> dict:
     out = {k: v for k, v in d.items() if v not in (None, "", {}, [])}
     otros = out.pop("otros", {}) or {}
     for k, v in otros.items():
-        k = str(k).strip().lower().replace("#", "").replace(" ", "_")
+        k = re.sub(r"[^a-z0-9]+", "_", str(k).strip().lower()).strip("_")
         if k and v not in (None, "") and k not in out:
             out[k] = str(v)
     if "rfc_emisor" in out:
