@@ -370,7 +370,7 @@ def cargar_receta(ruta: Path) -> dict:
 
 def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
-             variables: dict | None = None, pedir_captcha=None) -> Resultado:
+             variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False) -> Resultado:
     """
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
     reconozca el ticket y se detiene antes del punto de no retorno.
@@ -384,9 +384,12 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d")}
 
-    if receta.get("estado") == "borrador" and emitir:
+    if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
         return res
+    if receta.get("estado") == "borrador" and emitir:
+        # Receta sin probar emitiendo: candado extra, el portal debe mostrar el total del ticket antes de emitir
+        receta = {**receta, "pasos": list(receta["pasos"]) + [{"verificar_total": True}]}
 
     with sync_playwright() as p:
         nav = p.chromium.launch(headless=headless)

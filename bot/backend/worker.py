@@ -266,11 +266,12 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 ticket["comercio"] = ticket.get("comercio") or c["nombre"]
                 # Facturar sin confirmar: con receta probada se emite en una sola pasada (un solo CAPTCHA)
                 if (not emitiendo and perfil["emitir_sin_confirmar"]
-                        and receta.get("estado") in ("verificada", "aprendida")):
+                        and receta.get("estado") in ("verificada", "aprendida", "borrador")):
                     conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
                     emitiendo = auto = True
                 res = motor.facturar(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
-                                     headless=headless, variables=c["variables"], pedir_captcha=pedir)
+                                     headless=headless, variables=c["variables"], pedir_captcha=pedir,
+                                     permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo)
 
                 # La receta aprendida ya no sirve (el portal cambió): el agente vuelve a aprenderla
                 if aprendida and res.estado == "incompleta" and (not emitiendo or auto) \
