@@ -387,9 +387,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
         return res
-    if receta.get("estado") == "borrador" and emitir:
-        # Receta sin probar emitiendo: candado extra, el portal debe mostrar el total del ticket antes de emitir
-        receta = {**receta, "pasos": list(receta["pasos"]) + [{"verificar_total": True}]}
+
 
     with sync_playwright() as p:
         nav = p.chromium.launch(headless=headless)
