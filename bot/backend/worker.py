@@ -331,8 +331,14 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
             return guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf)
         return terminar(conn, t, worker, "manual", "se emitió la factura pero no se pudo descargar: revisar en el portal")
 
+    # Portal de catálogo: el ticket se identifica por sus códigos y el total oficial es el del CFDI.
+    # Portal aprendido por la IA (escribe el monto): el total del ticket debe coincidir.
+    estricto = comercio.get("origen") == "agente"
     problemas = cfdi.validar(c, rfc_receptor=perfil["rfc"], uso_cfdi=t["uso_cfdi"],
-                             total_ticket=float(t["total"]) if t["total"] is not None else None)
+                             total_ticket=float(t["total"]) if (t["total"] is not None and estricto) else None)
+    if not estricto and c.total and (t["total"] is None or abs(float(t["total"]) - float(c.total)) > 0.01):
+        datos = {**t["datos"], "total": float(c.total), "total_leido": t["total"] and float(t["total"])}
+        conn.execute("update tickets set datos = %s where id = %s", (json.dumps(datos, ensure_ascii=False, default=str), t["id"]))
     if comercio["rfcs"] and c.emisor_rfc not in comercio["rfcs"]:
         problemas.append(f"emisor {c.emisor_rfc} no es {comercio['nombre']}")
     if comercio.get("clave") and comercio.get("origen") == "agente" and not comercio["rfcs"] and c.emisor_rfc:
@@ -391,6 +397,15 @@ def texto_pdf(pdf: Path) -> str:
     return "\n".join((p.extract_text() or "") for p in PdfReader(str(pdf)).pages)
 
 
+def total_de_pdf(texto: str) -> float | None:
+    """Total de la factura en el texto del PDF ("$132.99TOTAL", "TOTAL: $132.99"); ignora SUBTOTAL y TOTAL CON LETRA."""
+    t = texto.upper()
+    cands = [m.group(1) for m in re.finditer(r"\$\s*([\d,]+\.\d{2})\s*TOTAL(?!\s*CON)", t)]
+    cands += [m.group(1) for m in re.finditer(r"(?<!SUB)TOTAL(?!\s*CON)\s*:?\s*\$\s*([\d,]+\.\d{2})", t)]
+    vals = [float(c.replace(",", "")) for c in cands]
+    return max(vals) if vals else None
+
+
 def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> str:
     """Sin XML: se valida el PDF (folio fiscal, RFC del cliente y total) y se guarda la factura."""
     try:
@@ -404,8 +419,19 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
     if perfil["rfc"].upper() not in texto.replace(" ", ""):
         problemas.append("el PDF no trae el RFC del cliente")
     total = float(t["total"]) if t["total"] is not None else None
+    total_pdf = total_de_pdf(texto)
     if total is not None and not any(f in texto for f in (f"{total:,.2f}", f"{total:.2f}")):
-        problemas.append(f"el PDF no muestra el total {total:.2f}")
+        if comercio.get("origen") != "agente" and total_pdf:
+            # Portal de catálogo: identifica el ticket por sus códigos y cobra lo que dice su sistema.
+            # El total oficial es el de la factura; el del ticket pudo leerse mal.
+            datos = {**t["datos"], "total": total_pdf, "total_leido": total}
+            conn.execute("update tickets set datos = %s where id = %s",
+                         (json.dumps(datos, ensure_ascii=False, default=str), t["id"]))
+            total = total_pdf
+        else:
+            problemas.append(f"el PDF no muestra el total {total:.2f}")
+    elif total is None and total_pdf:
+        total = total_pdf
     uuid = m.group(0).upper()
     emisores = [r for r in RFC_RE.findall(texto.replace(" ", "")) if r != perfil["rfc"].upper()]
     emisor = (comercio.get("rfcs") or [None])[0] or (emisores[0] if emisores else "DESCONOCIDO")
