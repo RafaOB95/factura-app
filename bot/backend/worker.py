@@ -439,8 +439,8 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
     pdf_path = almacen.subir(f"facturas/{t['user_id']}/{uuid}.pdf", pdf.read_bytes(), "application/pdf")
     conn.execute(
         """insert into facturas (ticket_id, user_id, uuid_sat, emisor_rfc, emisor_nombre, receptor_rfc, uso_cfdi,
-                                 total, xml_path, pdf_path)
-           values (%s,%s,%s,%s,%s,%s,%s,%s,null,%s) on conflict (uuid_sat) do nothing""",
+                                 total, xml_path, pdf_path, fecha_emision)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,null,%s,now()) on conflict (uuid_sat) do nothing""",
         (t["id"], t["user_id"], uuid, emisor, comercio.get("nombre"), perfil["rfc"], t["uso_cfdi"],
          total or 0, pdf_path))
     dueno = conn.execute("select ticket_id from facturas where uuid_sat = %s", (uuid,)).fetchone()

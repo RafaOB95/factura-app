@@ -83,7 +83,7 @@ async function cargar() {
     sb.from("perfiles_fiscales").select("*").eq("predeterminado", true).maybeSingle(),
     sb.from("comercios").select("clave,nombre,rfcs,modo,nota").order("nombre"),
     sb.from("tickets").select("*").order("creado", { ascending: false }),
-    sb.from("facturas").select("*").order("fecha_emision", { ascending: false }),
+    sb.from("facturas").select("*").order("creado", { ascending: false }),
   ]);
   perfil = p.data; comercios = c.data || []; tickets = t.data || []; facturas = f.data || [];
 }
@@ -196,7 +196,7 @@ function pintarCamposComercio() {
 
 function vFacturas() {
   const mes = hoyISO().slice(0, 7);
-  const delMes = facturas.filter(f => (f.fecha_emision || "").startsWith(mes));
+  const delMes = facturas.filter(f => (f.fecha_emision || f.creado || "").startsWith(mes));
   const suma = delMes.reduce((s, f) => s + Number(f.total || 0), 0);
   return `
     <div class="caja">
@@ -206,7 +206,7 @@ function vFacturas() {
     </div>
     ${facturas.length ? `<ul class="lista">${facturas.map(f => `<li><button class="item" data-factura="${f.id}">
         <span class="com">${esc(f.emisor_nombre || f.emisor_rfc)}</span><span class="monto">${pesos(f.total)}</span>
-        <span class="meta"><span class="pill p-ok">${esc(f.uso_cfdi || "")}</span><span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision)}</span></span>
+        <span class="meta"><span class="pill p-ok">${esc(f.uso_cfdi || "")}</span><span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision || f.creado)}</span></span>
       </button></li>`).join("")}</ul>` : `<div class="vacio">Aún no hay facturas.</div>`}`;
 }
 
