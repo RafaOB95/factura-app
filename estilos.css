@@ -186,3 +186,13 @@ details { margin: 4px 0 8px; }
 details summary { cursor: pointer; padding: 8px 0; color: var(--ink); }
 details[open] summary { margin-bottom: 6px; }
 .campo.falta input, .campo.falta select { border-color: var(--warn, #c77700); background: #fff8e8; }
+
+.grupo-anio { margin: 18px 0 8px; }
+.cab-anio { display: flex; justify-content: space-between; align-items: baseline; padding: 0 4px 6px; border-bottom: 1px solid var(--line, #dfe3e6); }
+.cab-anio b { font-size: 1.25rem; }
+.grupo-mes { margin-top: 10px; }
+.grupo-mes > summary { display: flex; justify-content: space-between; align-items: center; cursor: pointer; padding: 10px 4px; list-style: none; }
+.grupo-mes > summary::-webkit-details-marker { display: none; }
+.grupo-mes > summary .mes { text-transform: capitalize; font-weight: 600; }
+.grupo-mes > summary::after { content: "▾"; margin-left: 8px; opacity: .5; }
+.grupo-mes:not([open]) > summary::after { content: "▸"; }

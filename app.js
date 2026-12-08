@@ -197,6 +197,37 @@ function pintarCamposComercio() {
        <input class="mono" id="c_${k}" data-campo="${k}" type="text" autocomplete="off"></label>`).join("");
 }
 
+const itemFactura = f => `<li><button class="item" data-factura="${f.id}">
+    <span class="com">${esc(f.emisor_nombre || f.emisor_rfc)}</span><span class="monto">${pesos(f.total)}</span>
+    <span class="meta">${f.porCorreo ? `<span class="pill p-warn">Revisa tu correo</span>` : `<span class="pill p-ok">${esc(f.uso_cfdi || "")}</span>`}<span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision || f.creado)}</span></span>
+  </button></li>`;
+
+function porAnioYMes(lista) {
+  // Agrupa por año y luego por mes (fecha local de emisión), del más reciente al más antiguo
+  const fechaDe = f => new Date(f.fecha_emision || f.creado);
+  const grupos = new Map();
+  for (const f of lista) {
+    const d = fechaDe(f), anio = d.getFullYear(), mes = d.getMonth();
+    if (!grupos.has(anio)) grupos.set(anio, new Map());
+    const meses = grupos.get(anio);
+    if (!meses.has(mes)) meses.set(mes, []);
+    meses.get(mes).push(f);
+  }
+  const suma = xs => xs.reduce((s, f) => s + Number(f.total || 0), 0);
+  return [...grupos.entries()].sort((a, b) => b[0] - a[0]).map(([anio, meses]) => {
+    const todasAnio = [...meses.values()].flat();
+    return `<section class="grupo-anio">
+      <div class="cab-anio"><b>${anio}</b><span class="mono">${pesos(suma(todasAnio))} · ${todasAnio.length} ${todasAnio.length === 1 ? "factura" : "facturas"}</span></div>
+      ${[...meses.entries()].sort((a, b) => b[0] - a[0]).map(([mes, fs]) => {
+        const nombre = new Date(anio, mes, 1).toLocaleDateString("es-MX", { month: "long" });
+        return `<details class="grupo-mes" ${anio === new Date().getFullYear() && mes === new Date().getMonth() ? "open" : ""}>
+          <summary><span class="mes">${nombre}</span><span class="mono">${pesos(suma(fs))} · ${fs.length}</span></summary>
+          <ul class="lista">${fs.map(itemFactura).join("")}</ul></details>`;
+      }).join("")}
+    </section>`;
+  }).join("");
+}
+
 function vFacturas() {
   const mes = hoyISO().slice(0, 7);
   // Facturas emitidas cuyo portal no entregó archivos (llegan por correo): también cuentan
@@ -210,13 +241,10 @@ function vFacturas() {
   return `
     <div class="caja">
       <span class="etq">${new Date().toLocaleDateString("es-MX", { month: "long", year: "numeric" })}</span>
-      <div><b class="mono" style="font-size:1.35rem">${pesos(suma)}</b><div class="mini">${delMes.length} facturas este mes</div></div>
+      <div><b class="mono" style="font-size:1.35rem">${pesos(suma)}</b><div class="mini">${delMes.length} ${delMes.length === 1 ? "factura" : "facturas"} este mes</div></div>
       <p class="mini">Qué es deducible lo define tu contador; aquí solo se suman los totales.</p>
     </div>
-    ${todas.length ? `<ul class="lista">${todas.map(f => `<li><button class="item" data-factura="${f.id}">
-        <span class="com">${esc(f.emisor_nombre || f.emisor_rfc)}</span><span class="monto">${pesos(f.total)}</span>
-        <span class="meta">${f.porCorreo ? `<span class="pill p-warn">Revisa tu correo</span>` : `<span class="pill p-ok">${esc(f.uso_cfdi || "")}</span>`}<span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision || f.creado)}</span></span>
-      </button></li>`).join("")}</ul>` : `<div class="vacio">Aún no hay facturas.</div>`}`;
+    ${todas.length ? porAnioYMes(todas) : `<div class="vacio">Aún no hay facturas.</div>`}`;
 }
 
 function vPerfil() {
