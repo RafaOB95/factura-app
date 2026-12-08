@@ -81,6 +81,9 @@ def leer_con_pro(foto: bytes, correr=subprocess.run) -> dict:
 
 
 def leer(foto: bytes) -> dict:
+    if foto[:5] == b"%PDF-":   # ticket en PDF: se manda como imagen de la primera página
+        import lector
+        foto = lector.pdf_a_imagen(foto)
     if os.environ.get("ANTHROPIC_API_KEY"):
         return leer_con_api(foto)
     return leer_con_pro(foto)

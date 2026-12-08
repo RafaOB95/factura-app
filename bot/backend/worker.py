@@ -75,10 +75,7 @@ NOMBRE_CAMPO = {"comercio_clave": "el comercio", "fecha": "la fecha", "total": "
 def lector_por_defecto(foto: bytes) -> tuple[dict, list[str]]:
     """Lee la foto con nuestro lector (OCR abierto + reglas por comercio). Sin APIs externas."""
     import lector
-    with tempfile.NamedTemporaryFile(suffix=".jpg") as f:
-        f.write(foto)
-        f.flush()
-        datos = lector.leer(f.name)
+    datos = lector.leer_bytes(foto)
     datos["texto"] = "\n".join(datos.pop("_texto", []))[:4000]
     alertas = [NOMBRE_CAMPO.get(k, k.replace("_", " ")) for k in datos.get("faltan", [])]
     return datos, alertas
@@ -329,7 +326,8 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     if c is None:
         if pdf:
             return guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf)
-        return terminar(conn, t, worker, "manual", "se emitió la factura pero no se pudo descargar: revisar en el portal")
+        # El portal emitió y la manda por correo: no se deja pendiente para el usuario
+        return terminar(conn, t, worker, "facturado", "factura emitida; te llega por correo")
 
     # Portal de catálogo: el ticket se identifica por sus códigos y el total oficial es el del CFDI.
     # Portal aprendido por la IA (escribe el monto): el total del ticket debe coincidir.

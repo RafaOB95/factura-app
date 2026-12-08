@@ -297,6 +297,44 @@ def leer_texto(renglones: list[str], hoy: date | None = None) -> dict:
     return {k: v for k, v in datos.items() if v not in (None, "")} | {"faltan": faltan}
 
 
+def es_pdf(datos: bytes) -> bool:
+    return datos[:5] == b"%PDF-"
+
+
+def pdf_a_imagen(datos: bytes, escala: float = 2.5) -> bytes:
+    """Primera página de un PDF como JPEG (para tickets escaneados o el lector de respaldo)."""
+    import io
+    import pypdfium2 as pdfium
+    pagina = pdfium.PdfDocument(datos)[0]
+    img = pagina.render(scale=escala).to_pil().convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def texto_de_pdf(datos: bytes) -> list[str]:
+    import io
+    from pypdf import PdfReader
+    t = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(datos)).pages[:3])
+    return [l for l in t.splitlines() if l.strip()]
+
+
+def leer_bytes(datos: bytes, hoy: date | None = None) -> dict:
+    """Foto (JPEG/PNG) o PDF del ticket. Un PDF digital se lee directo; uno escaneado, como imagen."""
+    import tempfile
+    if es_pdf(datos):
+        renglones = texto_de_pdf(datos)
+        if sum(len(r) for r in renglones) > 40:
+            d = leer_texto(renglones, hoy)
+            d["_texto"] = renglones
+            return d
+        datos = pdf_a_imagen(datos)
+    with tempfile.NamedTemporaryFile(suffix=".jpg") as f:
+        f.write(datos)
+        f.flush()
+        return leer(f.name, hoy)
+
+
 def leer(ruta: str, hoy: date | None = None) -> dict:
     renglones = ocr(ruta)
     datos = leer_texto(renglones, hoy)

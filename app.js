@@ -160,13 +160,16 @@ function vTickets() {
 function vNuevo() {
   const opciones = comercios.map(c => `<option value="${c.clave}">${esc(c.nombre)}</option>`).join("");
   return `
-    ${foto ? `<img class="foto-mini" src="${foto.url}" alt="Foto del ticket"><button class="btn full" data-otra>Tomar otra foto</button>`
+    ${foto ? (foto.pdf ? `<div class="caja"><b>📄 ${esc(foto.nombre)}</b></div>` : `<img class="foto-mini" src="${foto.url}" alt="Foto del ticket">`)
+        + `<button class="btn full" data-otra>Cambiar</button>`
       : `<label class="subir" for="inFoto">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
           <b style="color:var(--ink)">Tomar foto del ticket</b>
           <span class="mini">Que se vea completo, con RFC, folio y total.</span>
           <input id="inFoto" type="file" accept="image/*" capture="environment">
-        </label>`}
+        </label>
+        <label class="btn full" for="inArchivo" style="margin-top:8px">Subir foto o archivo (PDF)
+          <input id="inArchivo" type="file" accept="image/*,application/pdf,.pdf" hidden></label>`}
     <form class="caja" id="fTicket">
       <p class="mini">Con la foto basta. Nosotros leemos el ticket y hacemos la factura.</p>
       <details><summary class="mini">Agregar datos a mano (opcional)</summary>
@@ -335,7 +338,11 @@ async function pintarHoja() {
         ${["subido", "leido", "rechazado", "vencido", "manual"].includes(t.estado) && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
       </div>
     </section>`;
-  const foto = await urlFirmada(t.foto_path); if (foto && $("imgTicket")) $("imgTicket").src = foto;
+  const foto = await urlFirmada(t.foto_path);
+  if (foto && $("imgTicket")) {
+    if (/\.pdf$/i.test(t.foto_path || "")) $("imgTicket").outerHTML = `<a class="btn full" href="${foto}" target="_blank" rel="noopener">Ver ticket (PDF)</a>`;
+    else $("imgTicket").src = foto;
+  }
   if (t.captcha_pedido) { const c = await urlFirmada(t.captcha_path, { cache: false }); if (c && $("imgCap")) $("imgCap").src = c; }
 }
 
@@ -377,7 +384,7 @@ document.addEventListener("submit", async ev => {
 });
 
 async function enviarTicket() {
-  if (!foto) return toast("Falta la foto del ticket.");
+  if (!foto) return toast("Falta la foto o el archivo del ticket.");
   const clave = $("tCom").value;
   const c = comercios.find(x => x.clave === clave);
   const datos = { capturado_por: c ? "usuario" : "foto" };
@@ -389,8 +396,8 @@ async function enviarTicket() {
   if ($("tNota").value.trim()) datos.nota = $("tNota").value.trim();
   const b = $("bEnviar"); b.disabled = true; b.textContent = "Enviando…";
   try {
-    const id = uuid(), ruta = `${usuario.id}/${id}.jpg`;
-    const up = await sb.storage.from("tickets").upload(ruta, foto.blob, { contentType: "image/jpeg" });
+    const id = uuid(), ruta = `${usuario.id}/${id}.${foto.pdf ? "pdf" : "jpg"}`;
+    const up = await sb.storage.from("tickets").upload(ruta, foto.blob, { contentType: foto.pdf ? "application/pdf" : "image/jpeg" });
     if (up.error) throw up.error;
     const r = await sb.from("tickets").insert({ id, user_id: usuario.id, perfil_id: perfil.id, foto_path: "tickets/" + ruta, datos,
       comercio_clave: c ? clave : null, uso_cfdi: perfil.uso_cfdi }).select().single();
@@ -404,9 +411,15 @@ async function enviarTicket() {
 }
 
 document.addEventListener("change", async ev => {
-  if (ev.target.id === "inFoto" && ev.target.files[0]) {
-    const blob = await reducir(ev.target.files[0]);
-    foto = { blob, url: URL.createObjectURL(blob) };
+  if ((ev.target.id === "inFoto" || ev.target.id === "inArchivo") && ev.target.files[0]) {
+    const f = ev.target.files[0];
+    if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
+      if (f.size > 10e6) return toast("El PDF pesa demasiado (máximo 10 MB).");
+      foto = { blob: f, pdf: true, nombre: f.name };
+    } else {
+      const blob = await reducir(f);
+      foto = { blob, url: URL.createObjectURL(blob) };
+    }
     const guardado = leerFormTicket(); pintar(); restaurarFormTicket(guardado);
   }
   if (ev.target.id === "inAdj" && ev.target.files.length) return subirAdjuntos([...ev.target.files]);
