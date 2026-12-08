@@ -31,7 +31,7 @@ CATALOGO = {
     "sanborns":        {"rfcs": ["SHE190630V37"], "alias": ["SANBORNS"]},
     "tendam":          {"rfcs": ["MME13060519A"], "alias": ["WOMEN'SECRET", "WOMENSECRET", "SPRINGFIELD", "TENDAM", "CORTEFIEL"]},
     "toks":            {"rfcs": ["RTO840921RE4"], "alias": ["TOKS"]},
-    "walmart":         {"rfcs": ["NWM9709244W4"], "alias": ["WALMART", "BODEGA AURRERA", "AURRERA"]},
+    "walmart":         {"rfcs": ["NWM9709244W4"], "alias": ["WALMART", "BODEGA AURRERA", "AURRERA", "SAM'S CLUB", "SAMS CLUB", "SAM S CLUB", "SAMSCLUB"]},
 }
 
 MESES = {"ENE": 1, "JAN": 1, "FEB": 2, "MAR": 3, "ABR": 4, "APR": 4, "MAY": 5, "JUN": 6, "JUL": 7,

@@ -156,7 +156,13 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
 
 # --------------------------------------------------------------------------- un trabajo
 
+def lector_respaldo_por_defecto(foto: bytes) -> dict:
+    from facturador import lector_ia
+    return lector_ia.leer(foto)
+
+
 def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_defecto,
+                 lector_respaldo: Callable = lector_respaldo_por_defecto,
                  headless: bool = True, recetas: Path = RECETAS) -> str | None:
     t = conn.execute("select * from tomar_trabajo(%s, %s)", (worker, 600)).fetchone()
     if not t:
@@ -166,7 +172,22 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
     try:
         # 1. Leer la foto. Lo que el usuario escribió a mano gana sobre lo leído.
         if hay_que_leer(t):
-            leidos, alertas = lector(almacen.bajar(t["foto_path"]))
+            foto = almacen.bajar(t["foto_path"])
+            leidos, alertas = lector(foto)
+            if alertas and agente_disponible():
+                # El OCR no alcanzó: Claude lee la foto. Completa solo lo que falta.
+                try:
+                    ia = lector_respaldo(foto)
+                    for k, v in ia.items():
+                        if leidos.get(k) in (None, "", []):
+                            leidos[k] = v
+                    leidos["lector"] = "ocr-v1+ia"
+                    print(f"[{worker}] lector de respaldo: {sorted(ia)}", flush=True)
+                except Exception as e:
+                    print(f"[{worker}] lector de respaldo falló: {type(e).__name__}: {str(e)[:200]}", flush=True)
+                # Con el agente disponible nunca se regresa el ticket al usuario por datos: sigue solo
+                leidos["faltan"] = []
+                alertas = []
             clave = leidos.pop("comercio_clave", None)
             datos = {**leidos, **{k: v for k, v in (t["datos"] or {}).items() if v not in (None, "")}}
             datos.setdefault("lector", "externo")   # marca que la foto ya se leyó
@@ -176,9 +197,6 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             conn.execute("""update tickets set datos = %s, alertas = %s,
                             comercio_clave = coalesce(comercio_clave, %s) where id = %s""",
                          (json.dumps(datos, ensure_ascii=False, default=str), alertas, clave, t["id"]))
-            if alertas == [NOMBRE_CAMPO["comercio_clave"]] and agente_disponible() and (
-                    datos.get("portal") or datos.get("texto")):
-                alertas = []   # el agente buscará el portal con lo impreso en el ticket
             if alertas:
                 return terminar(conn, t, worker, "leido",
                                 "No pudimos leer " + " ni ".join(alertas) + ". Revísalo y confirma.")
