@@ -199,7 +199,13 @@ function pintarCamposComercio() {
 
 function vFacturas() {
   const mes = hoyISO().slice(0, 7);
-  const delMes = facturas.filter(f => (f.fecha_emision || f.creado || "").startsWith(mes));
+  // Facturas emitidas cuyo portal no entregó archivos (llegan por correo): también cuentan
+  const conFactura = new Set(facturas.map(f => f.ticket_id));
+  const porCorreo = tickets.filter(t => t.estado === "facturado" && !conFactura.has(t.id)).map(t => ({
+    id: "t-" + t.id, ticket_id: t.id, emisor_nombre: nombreComercio(t), total: t.total ?? t.datos?.total,
+    creado: t.actualizado || t.creado, porCorreo: true }));
+  const todas = [...facturas, ...porCorreo].sort((a, b) => String(b.fecha_emision || b.creado).localeCompare(String(a.fecha_emision || a.creado)));
+  const delMes = todas.filter(f => (f.fecha_emision || f.creado || "").startsWith(mes));
   const suma = delMes.reduce((s, f) => s + Number(f.total || 0), 0);
   return `
     <div class="caja">
@@ -207,9 +213,9 @@ function vFacturas() {
       <div><b class="mono" style="font-size:1.35rem">${pesos(suma)}</b><div class="mini">${delMes.length} facturas este mes</div></div>
       <p class="mini">Qué es deducible lo define tu contador; aquí solo se suman los totales.</p>
     </div>
-    ${facturas.length ? `<ul class="lista">${facturas.map(f => `<li><button class="item" data-factura="${f.id}">
+    ${todas.length ? `<ul class="lista">${todas.map(f => `<li><button class="item" data-factura="${f.id}">
         <span class="com">${esc(f.emisor_nombre || f.emisor_rfc)}</span><span class="monto">${pesos(f.total)}</span>
-        <span class="meta"><span class="pill p-ok">${esc(f.uso_cfdi || "")}</span><span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision || f.creado)}</span></span>
+        <span class="meta">${f.porCorreo ? `<span class="pill p-warn">Revisa tu correo</span>` : `<span class="pill p-ok">${esc(f.uso_cfdi || "")}</span>`}<span class="mono">${esc((f.serie || "") + (f.folio || ""))}</span><span>${fechaCorta(f.fecha_emision || f.creado)}</span></span>
       </button></li>`).join("")}</ul>` : `<div class="vacio">Aún no hay facturas.</div>`}`;
 }
 
@@ -314,6 +320,8 @@ async function pintarHoja() {
     accion += `<div class="caja"><p class="mini">¿Ya te llegó la factura por correo? Súbela y la guardamos aquí.</p>
       <label class="btn full" for="inAdj">Subir factura (PDF o XML)
         <input id="inAdj" type="file" accept=".pdf,.xml,application/pdf,text/xml,application/xml" multiple hidden></label></div>`;
+  if (t.estado === "facturado" && !fs.length)
+    accion += `<div class="caja aviso"><p><b>Factura emitida.</b> El portal no entregó los archivos: revisa tu correo, ahí te llegaron el PDF y el XML.</p></div>`;
   for (const f of fs) accion += `<div class="caja bien"><span class="etq">Factura ${esc((f.serie || "") + (f.folio || ""))}</span>
       <span class="uuid">${esc(f.uuid_sat)}</span>
       <div class="descargas"><a class="btn" data-bajar="${f.pdf_path || ""}" href="#">PDF</a>${f.xml_path ? `<a class="btn" data-bajar="${f.xml_path}" href="#">XML</a>` : ""}</div></div>`;
@@ -449,7 +457,10 @@ document.addEventListener("click", async ev => {
   }
   if (el.dataset.filtro !== undefined) { filtro = el.dataset.filtro && el.dataset.filtro !== filtro ? el.dataset.filtro : null; return pintar(); }
   if (el.dataset.abrir) { abierto = el.dataset.abrir; return pintarHoja(); }
-  if (el.dataset.factura) { const f = facturas.find(x => x.id === el.dataset.factura); if (f?.ticket_id) { abierto = f.ticket_id; return pintarHoja(); } }
+  if (el.dataset.factura) {
+    const id = el.dataset.factura.startsWith("t-") ? el.dataset.factura.slice(2) : facturas.find(x => x.id === el.dataset.factura)?.ticket_id;
+    if (id) { abierto = id; return pintarHoja(); }
+  }
   if ("cerrar" in el.dataset) { abierto = null; return pintar(); }
   if ("otra" in el.dataset) { const g = leerFormTicket(); foto = null; pintar(); return restaurarFormTicket(g); }
   if (el.dataset.bajar !== undefined) {
