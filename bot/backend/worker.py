@@ -187,6 +187,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             # Todo leído: sigue solo, sin esperar confirmación
             return terminar(conn, t, worker, "en_cola", "ticket leído; buscando en el portal del comercio")
 
+        # 1b. El usuario subió la factura que le llegó por correo: validarla y registrarla
+        if (t["datos"] or {}).get("adjuntos"):
+            return registrar_adjuntos(conn, almacen, t, worker)
+
         # 2. ¿A qué comercio y con qué receta?
         c = rutear(conn, t)
         usar_agente = agente_disponible()
@@ -336,6 +340,27 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     if problemas:
         return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas))
     return terminar(conn, t, worker, "facturado", f"factura {c.serie or ''}{c.folio or ''} UUID {c.uuid}")
+
+
+def registrar_adjuntos(conn, almacen, t: dict, worker: str) -> str:
+    """Factura que el usuario subió desde la app (PDF y/o XML): misma validación que si la bajara el bot."""
+    perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
+    c = rutear(conn, t) or {"clave": None, "nombre": t["datos"].get("comercio") or "comercio", "rfcs": []}
+    with tempfile.TemporaryDirectory() as tmp:
+        res = motor.Resultado(estado="emitido", receta="adjunto")
+        for ruta in t["datos"]["adjuntos"]:
+            ext = ".xml" if ruta.lower().endswith(".xml") else ".pdf" if ruta.lower().endswith(".pdf") else ""
+            if not ext:
+                continue
+            destino = Path(tmp) / f"adjunto{len(res.archivos)}{ext}"
+            destino.write_bytes(almacen.bajar(ruta))
+            res.archivos.append(str(destino))
+        datos = {k: v for k, v in t["datos"].items() if k != "adjuntos"}
+        conn.execute("update tickets set datos = %s where id = %s", (json.dumps(datos, ensure_ascii=False, default=str), t["id"]))
+        t = {**t, "datos": datos}
+        if not res.archivos:
+            return terminar(conn, t, worker, "manual", "sube la factura en PDF o XML")
+        return guardar_factura(conn, almacen, t, worker, perfil, c, res)
 
 
 UUID_RE = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", re.I)

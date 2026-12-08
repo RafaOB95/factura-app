@@ -271,6 +271,24 @@ async function confirmarTicket(t) {
   Object.assign(t, r.data); pintar(); toast("Listo, lo estamos facturando");
 }
 
+async function subirAdjuntos(archivos) {
+  const t = tickets.find(x => x.id === abierto); if (!t) return;
+  const validos = archivos.filter(a => /\.(pdf|xml)$/i.test(a.name));
+  if (!validos.length) return toast("Sube la factura en PDF o XML.");
+  toast("Subiendo…");
+  const rutas = [];
+  for (const [i, a] of validos.entries()) {
+    const ext = a.name.toLowerCase().endsWith(".xml") ? "xml" : "pdf";
+    const ruta = `${usuario.id}/${t.id}/factura-${Date.now()}-${i}.${ext}`;
+    const up = await sb.storage.from("tickets").upload(ruta, a, { contentType: ext === "xml" ? "application/xml" : "application/pdf" });
+    if (up.error) return toast("No se pudo subir: " + up.error.message);
+    rutas.push("tickets/" + ruta);
+  }
+  const r = await sb.rpc("adjuntar_factura", { p_id: t.id, p_rutas: rutas });
+  if (r.error) return toast("No se pudo: " + r.error.message);
+  Object.assign(t, r.data); pintar(); toast("Recibida: la estamos revisando");
+}
+
 /* ------------------------------------------------------------------ hoja de detalle */
 async function pintarHoja() {
   const t = tickets.find(x => x.id === abierto);
@@ -289,6 +307,10 @@ async function pintarHoja() {
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
   else if (t.estado === "manual" || t.estado === "error") accion = t.mensaje ? `<div class="caja"><p>${esc(t.mensaje)}</p></div>` : "";
   else if (t.estado === "subido") accion = `<div class="caja"><p>Leyendo tu ticket… Te avisamos aquí cuando la factura esté lista.</p></div>`;
+  if (!fs.length && ["manual", "error", "rechazado", "listo", "leido", "vencido"].includes(t.estado) && !t.captcha_pedido)
+    accion += `<div class="caja"><p class="mini">¿Ya te llegó la factura por correo? Súbela y la guardamos aquí.</p>
+      <label class="btn full" for="inAdj">Subir factura (PDF o XML)
+        <input id="inAdj" type="file" accept=".pdf,.xml,application/pdf,text/xml,application/xml" multiple hidden></label></div>`;
   for (const f of fs) accion += `<div class="caja bien"><span class="etq">Factura ${esc((f.serie || "") + (f.folio || ""))}</span>
       <span class="uuid">${esc(f.uuid_sat)}</span>
       <div class="descargas"><a class="btn" data-bajar="${f.pdf_path || ""}" href="#">PDF</a>${f.xml_path ? `<a class="btn" data-bajar="${f.xml_path}" href="#">XML</a>` : ""}</div></div>`;
@@ -387,6 +409,7 @@ document.addEventListener("change", async ev => {
     foto = { blob, url: URL.createObjectURL(blob) };
     const guardado = leerFormTicket(); pintar(); restaurarFormTicket(guardado);
   }
+  if (ev.target.id === "inAdj" && ev.target.files.length) return subirAdjuntos([...ev.target.files]);
   if (ev.target.id === "tCom") pintarCamposComercio();
   if (ev.target.id === "kCom") {   // otro comercio pide otros números: rehacer el formulario sin perder lo escrito
     const t = tickets.find(x => x.id === abierto); if (!t) return;
