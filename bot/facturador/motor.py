@@ -428,3 +428,56 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
                     pass
             nav.close()
     return res
+
+
+def _unicos(valores) -> list:
+    vistos, salida = set(), []
+    for v in valores:
+        if v not in (None, "") and str(v) not in vistos:
+            vistos.add(str(v))
+            salida.append(v)
+    return salida
+
+
+def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos: int = 4, **kw) -> Resultado:
+    """
+    Como `facturar`, pero si el portal no reconoce el ticket prueba los demás valores candidatos
+    (otros números impresos, otra lectura del total). El portal es el validador: la búsqueda es de solo
+    lectura y ocurre antes del punto de no retorno, así que reintentar con otro valor es seguro.
+
+    La receta activa esto con `rechazo_candidato: "<texto del error del portal>"`.
+    Los candidatos viven en ticket["candidatos"] = {"folio": [...], "total": [...]} (ver cruce.py).
+    """
+    res = facturar(receta, ticket, perfil, **kw)
+    patron = receta.get("rechazo_candidato")
+    cands = (ticket or {}).get("candidatos") or {}
+
+    def no_reconocido(r: Resultado) -> bool:
+        return bool(patron) and r.estado == "rechazado" and r.fase == "preparar" \
+            and re.search(patron, r.mensaje or "", re.I) is not None
+
+    if not no_reconocido(res) or not cands:
+        return res
+
+    folios = _unicos([ticket.get("folio"), *cands.get("folio", [])])
+    totales = _unicos([ticket.get("total"), *cands.get("total", [])])
+    intentados = {(str(folios[0]) if folios else "", str(totales[0]) if totales else "")}
+    intentos, ultimo = 1, res
+    for total in totales:
+        for folio in folios:
+            clave = (str(folio), str(total))
+            if clave in intentados:
+                continue
+            if intentos >= max_intentos:
+                ultimo.bitacora.append(f"se probaron {intentos} combinaciones sin que el portal reconociera el ticket")
+                return ultimo
+            intentados.add(clave)
+            intentos += 1
+            r = facturar(receta, {**ticket, "folio": folio, "total": total}, perfil, **kw)
+            r.bitacora.insert(0, f"candidato: folio={folio} total={total}")
+            if not no_reconocido(r):
+                r.datos["folio_usado"] = str(folio)
+                r.datos["total_usado"] = str(total)
+                return r
+            ultimo = r
+    return ultimo

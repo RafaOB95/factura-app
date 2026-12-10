@@ -15,6 +15,7 @@
 # si el correo es obligatorio y cómo se descargan XML y PDF después de "Emitir Factura".
 nombre: pegaso
 estado: borrador
+rechazo_candidato: "Datos no encontrados"   # si no lo reconoce, el motor prueba otros números del ticket
 variables:
   url: https://emision-sanpablo-portal-auto-prod.pegasotecnologia.mx/
 pasos:
