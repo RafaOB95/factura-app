@@ -27,7 +27,7 @@ from typing import Callable
 import psycopg
 from psycopg.rows import dict_row
 
-from facturador import motor, agente
+from facturador import motor, agente, cruce
 from . import cfdi
 from .almacen import desde_entorno
 
@@ -206,14 +206,17 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 # que ve el ticket entero; el OCR solo completa lo que la IA no traiga.
                 try:
                     ia = lector_respaldo(foto)
-                    for k, v in ia.items():
-                        if k in ("total", "fecha", "comercio", "portal", "forma_pago_sat") or leidos.get(k) in (None, "", []):
-                            leidos[k] = v
+                    # Cruce: si OCR e IA no coinciden, los valores alternativos quedan como candidatos y el
+                    # motor los prueba en el portal (que valida el ticket). Ver facturador/cruce.py
+                    leidos, conflictos = cruce.cruzar(leidos, ia)
                     leidos["lector"] = "ocr-v1+ia"
-                    print(f"[{worker}] lector de respaldo: {sorted(ia)}", flush=True)
+                    print(f"[{worker}] lectura cruzada: conflictos={conflictos} candidatos="
+                          f"{ {k: len(v) for k, v in (leidos.get('candidatos') or {}).items()} } IA={sorted(ia)}", flush=True)
                 except Exception as e:
                     print(f"[{worker}] lector de respaldo falló: {type(e).__name__}: {str(e)[:200]}", flush=True)
-                # Con el agente disponible nunca se regresa el ticket al usuario por datos: sigue solo
+                # Con el agente disponible nunca se regresa el ticket al usuario por datos: sigue solo.
+                # Lo que no se leyó queda registrado para medir la precisión del lector.
+                leidos["lectura_faltan"] = list(leidos.get("faltan", []))
                 leidos["faltan"] = []
                 alertas = []
             clave = leidos.pop("comercio_clave", None)
@@ -304,9 +307,15 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         and receta.get("estado") in ("verificada", "aprendida", "borrador")):
                     conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
                     emitiendo = auto = True
-                res = motor.facturar(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
-                                     headless=headless, variables=c["variables"], pedir_captcha=pedir,
-                                     permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo)
+                res = motor.facturar_probando(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
+                                              headless=headless, variables=c["variables"], pedir_captcha=pedir,
+                                              permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo)
+                if res.datos.get("folio_usado") and res.datos["folio_usado"] != str(ticket.get("folio")):
+                    # El portal reconoció otro número: se guarda para no volver a probar los demás
+                    conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                                 (json.dumps({"folio": res.datos["folio_usado"],
+                                              "total": float(res.datos.get("total_usado", ticket.get("total")))}), t["id"]))
+                    print(f"[{worker}] el portal reconoció el folio {res.datos['folio_usado']}", flush=True)
 
                 # La receta aprendida ya no sirve (el portal cambió): el agente vuelve a aprenderla
                 if aprendida and res.estado == "incompleta" and (not emitiendo or auto) \

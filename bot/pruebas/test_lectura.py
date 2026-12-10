@@ -1,0 +1,113 @@
+"""Pruebas del cruce de lecturas y de los candidatos. Correr desde bot/:  python -m pytest pruebas -q"""
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from facturador import cruce, motor  # noqa: E402
+
+# Ticket real de San Pablo (sucursal Pharma Plus, 08/12/2026): el portal solo acepta el No. de Entrega
+IA_SAN_PABLO = {
+    "comercio": "San Pablo", "rfc_emisor": "PPL961114GZ1", "fecha": "2026-12-08", "total": 321.0,
+    "numeros": [
+        {"etiqueta": "No. de Pedido", "valor": "1542424075"},
+        {"etiqueta": "No. de Entrega", "valor": "2098397931"},
+        {"etiqueta": "No. de Orden", "valor": "0003492464202612086853692"},
+        {"etiqueta": "Servicio a domicilio Tel.", "valor": "53549000"},
+        {"etiqueta": "Membresía Club Salud", "valor": "0103432403"},
+        {"etiqueta": "Código de barras", "valor": "7501017367337"},
+    ],
+}
+OCR_SAN_PABLO = {"comercio_clave": "san_pablo", "rfc_emisor": "PPL961114GZ1", "fecha": "2026-12-08",
+                 "total": 321.0, "folio": "2098397931", "faltan": []}
+
+
+def test_coinciden_sin_conflictos():
+    datos, conflictos = cruce.cruzar(OCR_SAN_PABLO, IA_SAN_PABLO)
+    assert conflictos == []
+    assert datos["total"] == 321.0 and datos["folio"] == "2098397931"
+
+
+def test_candidatos_no_incluyen_telefono_membresia_ni_barras():
+    c = cruce.candidatos_folio(OCR_SAN_PABLO, IA_SAN_PABLO)
+    assert c[0] == "2098397931"                      # la regla del comercio va primero
+    assert "1542424075" in c and "0003492464202612086853692" in c
+    assert not {"53549000", "0103432403", "7501017367337"} & set(c)
+
+
+def test_sin_regla_de_comercio_manda_la_etiqueta_de_facturacion():
+    ia = {"numeros": [{"etiqueta": "No. de Orden", "valor": "0003492464202612086853692"},
+                      {"etiqueta": "Folio para facturación", "valor": "2098397931"},
+                      {"etiqueta": "No. de Pedido", "valor": "1542424075"}]}
+    assert cruce.candidatos_folio({}, ia)[0] == "2098397931"
+
+
+def test_conflicto_en_total_guarda_ambos_valores():
+    ocr = {**OCR_SAN_PABLO, "total": 32.0}
+    datos, conflictos = cruce.cruzar(ocr, IA_SAN_PABLO)
+    assert conflictos == ["total"]
+    assert datos["total"] == 321.0                    # manda la IA, que ve el ticket entero
+    assert datos["candidatos"]["total"] == [321.0, 32.0]
+
+
+def test_lo_que_solo_leyo_la_ia_completa_y_quita_de_faltan():
+    ocr = {"comercio_clave": "san_pablo", "faltan": ["fecha", "total", "folio"]}
+    datos, _ = cruce.cruzar(ocr, IA_SAN_PABLO)
+    assert datos["fecha"] == "2026-12-08" and datos["total"] == 321.0 and datos["folio"] == "2098397931"
+    assert datos["faltan"] == []
+
+
+# ---- facturar_probando: el portal valida cuál candidato es el bueno
+def _res(estado, mensaje="", fase="preparar"):
+    return motor.Resultado(estado=estado, receta="pegaso", mensaje=mensaje, fase=fase)
+
+
+RECETA = {"nombre": "pegaso", "rechazo_candidato": "Datos no encontrados", "pasos": []}
+TICKET = {"folio": "0003492464202612086853692", "total": 321.0,
+          "candidatos": {"folio": ["0003492464202612086853692", "2098397931", "1542424075"]}}
+
+
+def test_prueba_el_siguiente_candidato_hasta_que_el_portal_lo_reconoce():
+    vistos = []
+
+    def falso(receta, ticket, perfil, **kw):
+        vistos.append(ticket["folio"])
+        return _res("simulado") if ticket["folio"] == "2098397931" else _res("rechazado", "Datos no encontrados con parámetros: x")
+
+    with patch.object(motor, "facturar", falso):
+        r = motor.facturar_probando(RECETA, TICKET, {})
+    assert r.estado == "simulado" and r.datos["folio_usado"] == "2098397931"
+    assert vistos == ["0003492464202612086853692", "2098397931"]
+
+
+def test_no_reintenta_si_la_receta_no_lo_pide_o_el_error_es_otro():
+    llamadas = []
+
+    def falso(receta, ticket, perfil, **kw):
+        llamadas.append(1)
+        return _res("rechazado", "Datos no encontrados")
+
+    with patch.object(motor, "facturar", falso):
+        motor.facturar_probando({"nombre": "x", "pasos": []}, TICKET, {})
+    assert len(llamadas) == 1
+
+    llamadas.clear()
+    with patch.object(motor, "facturar", lambda *a, **k: (llamadas.append(1), _res("error", "tardó demasiado"))[1]):
+        motor.facturar_probando(RECETA, TICKET, {})
+    assert len(llamadas) == 1
+
+
+def test_no_reintenta_despues_del_punto_de_no_retorno():
+    llamadas = []
+    with patch.object(motor, "facturar", lambda *a, **k: (llamadas.append(1), _res("rechazado", "Datos no encontrados", fase="emitir"))[1]):
+        motor.facturar_probando(RECETA, TICKET, {})
+    assert len(llamadas) == 1
+
+
+def test_respeta_el_maximo_de_intentos():
+    llamadas = []
+    ticket = {"folio": "11111", "total": 5, "candidatos": {"folio": [f"{i}2345" for i in range(1, 9)]}}
+    with patch.object(motor, "facturar", lambda *a, **k: (llamadas.append(1), _res("rechazado", "Datos no encontrados"))[1]):
+        r = motor.facturar_probando(RECETA, ticket, {}, max_intentos=3)
+    assert len(llamadas) == 3 and r.estado == "rechazado"

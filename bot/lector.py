@@ -28,6 +28,7 @@ CATALOGO = {
     "oxxo":            {"rfcs": ["CCO8605231N4"], "alias": ["OXXO", "CADENA COMERCIAL OXXO"]},
     "powersphere":     {"rfcs": ["PPR110328A32"], "alias": ["POWER SPHERE", "POWERSPHERE"]},
     "rincon_angeles":  {"rfcs": ["PINO860822U29"], "alias": ["RINCON DE LOS ANGELES", "RINCONDELOSANGELES"]},
+    "san_pablo":       {"rfcs": ["PPL961114GZ1"], "alias": ["SAN PABLO", "FARMACIA SAN PABLO", "FARMACIASANPABLO"]},
     "sanborns":        {"rfcs": ["SHE190630V37"], "alias": ["SANBORNS"]},
     "tendam":          {"rfcs": ["MME13060519A"], "alias": ["WOMEN'SECRET", "WOMENSECRET", "SPRINGFIELD", "TENDAM", "CORTEFIEL"]},
     "toks":            {"rfcs": ["RTO840921RE4"], "alias": ["TOKS"]},
@@ -232,6 +233,13 @@ def campos_sanborns(t, r):
     return {"folio": _primero([r"\b(\d{18})\b"], t)}
 
 
+def campos_san_pablo(t, r):
+    # El portal (Pegaso) acepta el "No. de Entrega" de 10 dígitos, que es el mismo "Folio para facturación"
+    # (verificado 10/dic). El "No. de Orden" de 25 dígitos NO funciona.
+    return {"folio": _primero([r"N[O0]\.?\s*DE\s*ENTREGA\s*:?\s*(\d{8,12})",
+                               r"F[O0][L1I][I1]?[O0]\s*PARA\s*FACTURACI\w*\s*:?\s*(\d{8,12})"], t)}
+
+
 def campos_chedraui(t, r):
     return {"folio_largo": _primero([r"\b(\d{20})\b"], t)}
 
@@ -260,7 +268,7 @@ POR_COMERCIO = {
     "oxxo": campos_oxxo, "alsea": campos_alsea, "walmart": campos_walmart, "tendam": campos_tendam,
     "sanborns": campos_sanborns, "chedraui": campos_chedraui, "centro_santa_fe": campos_recibo,
     "powersphere": campos_recibo, "expo_santa_fe": campos_expo, "toks": campos_toks,
-    "rincon_angeles": campos_rincon, "cinemex": campos_genericos, "g500": campos_genericos,
+    "rincon_angeles": campos_rincon, "san_pablo": campos_san_pablo, "cinemex": campos_genericos, "g500": campos_genericos,
 }
 
 # Qué campos necesita cada portal para facturar (si falta alguno, se pide al usuario)
@@ -268,6 +276,7 @@ REQUERIDOS = {
     "oxxo": ["folio", "id_venta"], "alsea": ["folio", "sucursal_codigo"], "walmart": ["tc", "tr"],
     "tendam": ["folio"], "sanborns": ["folio"], "chedraui": ["folio_largo"], "centro_santa_fe": ["folio"],
     "powersphere": ["folio"], "expo_santa_fe": ["folio"], "toks": ["codigo_facturacion"],
+    "san_pablo": ["folio"],
 }
 
 

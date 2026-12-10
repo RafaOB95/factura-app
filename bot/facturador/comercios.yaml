@@ -47,7 +47,8 @@ benavides:
   variables: {cliente: benavides}
 
 san_pablo:
-  alias: [san pablo]
+  rfc: [PPL961114GZ1]   # Pharma Plus (sucursal franquiciada); confirmado en ticket real 08/12/2026
+  alias: [san pablo, farmacia san pablo]
   receta: pegaso
   modo: auto
 

@@ -1,6 +1,21 @@
 # Pegaso Tecnología — Farmacia San Pablo. Sin CAPTCHA.
+#
+# Verificado en el portal real el 10/dic con un ticket de Pharma Plus (sucursal franquiciada):
+# - Primer formulario: importe + "número de su ticket (o número de orden)".
+# - Lo que acepta es el "No. de Entrega" de 10 dígitos (= "Folio para facturación"). El "No. de Orden"
+#   de 25 dígitos NO lo encuentra ("Datos no encontrados con parámetros: ...").
+# - Con un ticket válido muestra el formulario "Datos fiscales del cliente" y una tabla de referencia
+#   con el Total (se verifica contra el del ticket).
+# - Campos de ese formulario: #rfcReceptor, #btnBuscarRfc ("Buscar cliente"), #regimenFiscalSelect,
+#   #usoCfdiSelect40, #correoElectronico, #nombreReceptor, #codigoPostal (aparece deshabilitado hasta
+#   "Buscar cliente"). El botón final es <input type=button value="Emitir Factura">.
+# - Plazo: 30 días desde la compra.
+#
+# SIN VERIFICAR desde "Buscar cliente" en adelante (falta correr con un RFC real): qué llena "Buscar cliente" por su cuenta,
+# si el correo es obligatorio y cómo se descargan XML y PDF después de "Emitir Factura".
 nombre: pegaso
 estado: borrador
+rechazo_candidato: "Datos no encontrados"   # si no lo reconoce, el motor prueba otros números del ticket
 variables:
   url: https://emision-sanpablo-portal-auto-prod.pegasotecnologia.mx/
 pasos:
@@ -9,4 +24,20 @@ pasos:
       "placeholder=Indique el importe del ticket": "{ticket.total|monto2}"
       "placeholder=Indique el número de su ticket": "{ticket.folio}"
   - clic: "texto=Obtener Factura"
-  - pendiente: "faltan los pasos después de buscar el ticket"
+  - esperar: 4
+  - error_si_texto: ["Datos no encontrados[^|]*"]
+  - esperar_texto: ["Datos fiscales del cliente"]
+  - verificar_total: true
+  - llenar:
+      "#rfcReceptor": "{perfil.rfc}"
+  - clic: "#btnBuscarRfc"
+  - esperar: 4
+  - error_si_texto: ["El rfc (no|es inv)[^.]*", "RFC[^.]*no (existe|encontrado)[^.]*"]
+  - seleccionar:
+      "#regimenFiscalSelect": "{perfil.regimen}"
+      "#usoCfdiSelect40": "{perfil.uso_cfdi}"
+  - llenar:
+      "#correoElectronico": "{perfil.correo}"
+    si: perfil.correo
+emitir:
+  - pendiente: "falta el flujo de 'Emitir Factura' y la descarga de XML y PDF (borrador: no emite)"

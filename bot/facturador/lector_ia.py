@@ -23,11 +23,16 @@ CAMPOS = {
     "portal": "página web para facturar impresa en el ticket",
     "folio": "folio, número de ticket o código de facturación principal",
     "otros": "objeto con otros números que pide el portal para facturar (TC#, TR#, tienda, transacción, etc.)",
+    "numeros": ("lista de TODOS los números de identificación impresos (folio, ticket, pedido, entrega, orden, "
+                "transacción, referencia, folio para facturación), cada uno como {etiqueta: texto impreso junto al "
+                "número, valor: el número tal cual}. Sin teléfonos, códigos de barras ni fechas."),
 }
 
 ESQUEMA = {"type": "object", "properties": {
-    **{k: {"type": "string"} for k in CAMPOS if k not in ("total", "otros")},
-    "total": {"type": "number"}, "otros": {"type": "object"}}}
+    **{k: {"type": "string"} for k in CAMPOS if k not in ("total", "otros", "numeros")},
+    "total": {"type": "number"}, "otros": {"type": "object"},
+    "numeros": {"type": "array", "items": {"type": "object", "properties": {
+        "etiqueta": {"type": "string"}, "valor": {"type": "string"}}}}}}
 
 INSTRUCCION = ("Eres el lector de tickets de una app de facturación en México. Lee la foto del ticket y devuelve SOLO "
                "lo que se ve impreso; deja vacío lo que no se lea. Campos:\n"
@@ -36,6 +41,9 @@ INSTRUCCION = ("Eres el lector de tickets de una app de facturación en México.
 
 def _limpiar(d: dict) -> dict:
     out = {k: v for k, v in d.items() if v not in (None, "", {}, [])}
+    if "numeros" in out:
+        out["numeros"] = [{"etiqueta": str(n.get("etiqueta", "")).strip(), "valor": str(n.get("valor", "")).strip()}
+                          for n in out["numeros"] if isinstance(n, dict) and str(n.get("valor", "")).strip()]
     otros = out.pop("otros", {}) or {}
     for k, v in otros.items():
         k = re.sub(r"[^a-z0-9]+", "_", str(k).strip().lower()).strip("_")
