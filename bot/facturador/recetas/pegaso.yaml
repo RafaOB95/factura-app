@@ -28,8 +28,11 @@ pasos:
   - error_si_texto: ["Datos no encontrados[^|]*"]
   - esperar_texto: ["Datos fiscales del cliente"]
   - verificar_total: true
-  - llenar:
+  # El portal (Kendo) solo se entera del RFC con eventos de teclado (data-value-update="keyup"): con fill()
+  # el combo de régimen queda vacío. Verificado 10/dic: tecleando se cargan los regímenes (valores 605, 612...).
+  - escribir:
       "#rfcReceptor": "{perfil.rfc}"
+  - esperar: 1
   - clic: "#btnBuscarRfc"
   - esperar: 4
   - error_si_texto: ["El rfc (no|es inv)[^.]*", "RFC[^.]*no (existe|encontrado)[^.]*"]
