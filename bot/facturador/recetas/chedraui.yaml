@@ -13,6 +13,8 @@
 # - "Generar Factura" emite. La descarga se hace en "Consultar Factura" (RFC + fecha de hoy + monto), sin captcha.
 nombre: chedraui
 estado: borrador
+timeout: 45          # portal ASP.NET lento: cada postback puede tardar >20 s
+timeout_carga: 90    # la primera carga tardó 33 s desde AWS (10/12/2026)
 pasos:
   - ir: https://www.masfacturaweb.com.mx/chedraui/chedraui_mfw.aspx
   - clic: "#btnClose"
