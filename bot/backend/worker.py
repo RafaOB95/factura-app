@@ -297,12 +297,19 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             return terminar(conn, t, worker, "rechazado", "falta elegir el uso del CFDI para este ticket")
 
         perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
-        p = {k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}
+        # Datos extra que el cliente ya nos dio (domicilio, teléfono...): disponibles como {perfil.colonia} etc.
+        p = {**(perfil.get("datos_extra") or {}),
+             **{k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}}
         p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
         aprendida = (c or {}).get("receta_json")
         pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
         preguntar = preguntar_factory(conn, almacen, t)
         respuestas = t["datos"].get("respuestas") or {}
+
+        def guardar_perfil(extra: dict) -> None:
+            conn.execute("update perfiles_fiscales set datos_extra = datos_extra || %s::jsonb where id = %s",
+                         (json.dumps(extra, ensure_ascii=False), perfil["id"]))
+            p.update(extra)
 
         with tempfile.TemporaryDirectory() as tmp:
             receta, auto = None, False
@@ -327,7 +334,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
                     log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
-                    paciencia=paciencia, preguntar=preguntar, respuestas=respuestas)
+                    paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
+                    guardar_perfil=guardar_perfil)
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
                     emitiendo = True
                 auto = (auto or nonlocal_auto[0]) and res.fase != "emitir"
@@ -349,7 +357,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 res = motor.facturar_probando(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
                                               headless=headless, variables=c["variables"], pedir_captcha=pedir,
                                               permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
-                                              paciencia=paciencia, preguntar=preguntar, respuestas=respuestas)
+                                              paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
+                    guardar_perfil=guardar_perfil)
                 if res.datos.get("folio_usado") and res.datos["folio_usado"] != str(ticket.get("folio")):
                     # El portal reconoció otro número: se guarda para no volver a probar los demás
                     conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
@@ -363,7 +372,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     res, receta_nueva, nombre = agente.facturar_con_agente(
                         cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
                         pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True),
-                        paciencia=paciencia, preguntar=preguntar, respuestas=respuestas)
+                        paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
+                    guardar_perfil=guardar_perfil)
                     if receta_nueva:
                         c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
 

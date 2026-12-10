@@ -486,7 +486,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                         receta_previa: dict | None = None, headless: bool = True,
                         pedir_captcha=None, log=print,
                         autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
-                        preguntar=None, respuestas: dict | None = None) -> tuple[Resultado, dict | None, str | None]:
+                        preguntar=None, respuestas: dict | None = None, guardar_perfil=None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -510,6 +510,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         page.set_default_timeout(min(45 * paciencia, 90) * 1000)
         ag.ctx["_timeout_carga"] = min(60 * paciencia, 180)
         ag.ctx["_preguntar"], ag.ctx["_respuestas"] = preguntar, dict(respuestas or {})
+        ag.ctx["_guardar_perfil"] = guardar_perfil
         try:
             if not emitir:
                 # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena

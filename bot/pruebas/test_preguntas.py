@@ -78,3 +78,29 @@ def test_sin_quien_responda_requiere_usuario(pagina):
     res = motor.Resultado(estado="error", receta="x")
     with pytest.raises(motor.RequiereUsuario):
         motor.ejecutar_paso(pagina, {"completar_vacios": {"ancla": "#txtCalle"}}, {"_respuestas": {}}, res, Path("/tmp"))
+
+
+def test_lo_guardado_en_el_perfil_sirve_en_otro_portal(pagina):
+    """Otro usuario, otro ticket: si su perfil ya tiene calle y colonia, no se le pregunta (la colonia se busca por texto)."""
+    guardado = {}
+
+    def preguntar(motivo, campos, png):
+        assert [c["etiqueta"] for c in campos] == ["Num. Int."]   # solo lo que no sabemos
+        return {"#txtNumInt": "3"}
+
+    ctx = {"_preguntar": preguntar, "_respuestas": {}, "_guardar_perfil": guardado.update,
+           "perfil": {"calle": "Insurgentes 100", "colonia": "Guadalupe Inn"}}
+    res = motor.Resultado(estado="error", receta="x")
+    motor.ejecutar_paso(pagina, {"completar_vacios": {"ancla": "#txtCalle"}}, ctx, res, Path("/tmp"))
+    assert pagina.input_value("#txtCalle") == "Insurgentes 100"
+    assert pagina.eval_on_selector("#ddlColonia", "e => e.value") == "11"
+    assert guardado == {"num_int": "3"}
+
+
+def test_respuesta_se_guarda_en_el_perfil_con_texto_de_la_opcion(pagina):
+    guardado = {}
+    ctx = {"_preguntar": lambda m, c, p: {"#txtCalle": "Reforma 1", "#ddlColonia": "10", "#txtNumInt": ""},
+           "_respuestas": {}, "_guardar_perfil": guardado.update, "perfil": {}}
+    res = motor.Resultado(estado="error", receta="x")
+    motor.ejecutar_paso(pagina, {"completar_vacios": {"ancla": "#txtCalle"}}, ctx, res, Path("/tmp"))
+    assert guardado == {"calle": "Reforma 1", "colonia": "Florida"}

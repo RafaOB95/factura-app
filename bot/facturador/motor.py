@@ -212,19 +212,49 @@ VACIOS_JS = """([ancla]) => {
 }"""
 
 
+# Etiquetas de portal → dato del perfil del cliente (se pregunta una vez y sirve en cualquier portal)
+CLAVES_PERFIL = [
+    ("num_int", r"(n[uú]m|no\b|n[uú]mero|#).*int|^int(erior)?\b"),
+    ("num_ext", r"(n[uú]m|no\b|n[uú]mero|#).*ext|^ext(erior)?\b"),
+    ("cp", r"c[oó]digo postal|^c\.?\s?p\.?$"),
+    ("colonia", r"colonia|asentamiento"),
+    ("municipio", r"municipio|alcald|delegaci"),
+    ("estado", r"^estado|entidad federativa|^entidad"),
+    ("ciudad", r"ciudad|poblaci[oó]n|localidad"),
+    ("pais", r"pa[ií]s"),
+    ("telefono", r"tel[eé]fono|celular|m[oó]vil"),
+    ("calle", r"calle|vialidad"),
+]
+
+
+def clave_perfil(etiqueta: str) -> str | None:
+    e = (etiqueta or "").strip().lower()
+    return next((k for k, pat in CLAVES_PERFIL if re.search(pat, e)), None)
+
+
 def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultado, motivo: str,
                      opciones_extra: dict | None = None) -> None:
     """
     Pide al usuario los valores de estos campos (texto o, si es lista, una de las opciones del portal) y los llena.
     Usa primero las respuestas que el usuario ya dio para este ticket. Sin quien responda, se detiene.
     """
-    previas = ctx.get("_respuestas") or {}
+    previas = ctx.setdefault("_respuestas", {})
+    perfil = ctx.get("perfil") or {}
     campos = []
     for sel in selectores:
         d = localizar(page, sel).evaluate(DESCRIBIR_CAMPO_JS)
         if opciones_extra and sel in opciones_extra:
             d["opciones"] = opciones_extra[sel]
-        d["sel"] = sel
+        d["sel"], d["clave"] = sel, clave_perfil(d["etiqueta"])
+        # Lo que el cliente ya nos dio en otro portal (o en su perfil) se usa sin volver a preguntar
+        guardado = perfil.get(d["clave"]) if d["clave"] else None
+        if guardado not in (None, "") and previas.get(sel) is None:
+            if d["opciones"]:
+                elegida = elegir_opcion(d["opciones"], str(guardado))
+                if elegida is not None:
+                    previas[sel] = elegida
+            else:
+                previas[sel] = str(guardado)
         if previas.get(sel) not in (None, ""):
             d["valor"] = previas[sel]
         campos.append(d)
@@ -233,23 +263,33 @@ def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultad
         v = previas.get(c["sel"])
         return v is not None and (v == "" or not c["opciones"] or any(str(v) == o[0] for o in c["opciones"]))
 
-    if all(valida(c) for c in campos):
-        respuesta = {c["sel"]: previas[c["sel"]] for c in campos}
-        res.bitacora.append(f"uso respuestas previas del usuario: {', '.join(c['etiqueta'] for c in campos)}")
+    pendientes = [c for c in campos if not valida(c)]
+    respuesta = {c["sel"]: previas[c["sel"]] for c in campos if valida(c)}
+    if not pendientes:
+        res.bitacora.append(f"uso datos que el usuario ya dio: {', '.join(c['etiqueta'] for c in campos)}")
     else:
         preguntar = ctx.get("_preguntar")
-        nombres = ", ".join(c["etiqueta"] for c in campos)
+        nombres = ", ".join(c["etiqueta"] for c in pendientes)
         if not preguntar:
             raise RequiereUsuario(f"{motivo}: {nombres}")
         try:
             png = page.screenshot(full_page=False)
         except Exception:
             png = None
-        respuesta = preguntar(motivo, campos, png)
-        if not respuesta:
+        nuevas = preguntar(motivo, pendientes, png)
+        if not nuevas:
             raise RequiereUsuario(f"{motivo}. Te lo preguntamos en la app: {nombres}")
+        respuesta.update(nuevas)
         previas.update(respuesta)
-        ctx["_respuestas"] = previas
+
+    # Guardar en el perfil del cliente lo que sirve para otros portales (en listas, el TEXTO de la opción)
+    guardar, extra = ctx.get("_guardar_perfil"), {}
+    for c in campos:
+        v = str(respuesta.get(c["sel"]) or "").strip()
+        if c["clave"] and v and (ctx.get("perfil") or {}).get(c["clave"]) in (None, ""):
+            extra[c["clave"]] = next((o[1] for o in c["opciones"] if o[0] == v), v) if c["opciones"] else v
+    if guardar and extra:
+        guardar(extra)
 
     for c in campos:
         v = str(respuesta.get(c["sel"]) or "").strip()
@@ -544,7 +584,8 @@ def cargar_receta(ruta: Path) -> dict:
 def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
              variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
-             paciencia: float = 1, preguntar=None, respuestas: dict | None = None) -> Resultado:
+             paciencia: float = 1, preguntar=None, respuestas: dict | None = None,
+             guardar_perfil=None) -> Resultado:
     """
     paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
@@ -559,7 +600,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
-           "_preguntar": preguntar, "_respuestas": dict(respuestas or {})}
+           "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
