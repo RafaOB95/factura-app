@@ -335,7 +335,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
                     log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
                     paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
-                    guardar_perfil=guardar_perfil)
+                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
                     emitiendo = True
                 auto = (auto or nonlocal_auto[0]) and res.fase != "emitir"
@@ -358,7 +358,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                               headless=headless, variables=c["variables"], pedir_captcha=pedir,
                                               permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
                                               paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
-                    guardar_perfil=guardar_perfil)
+                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
                 if res.datos.get("folio_usado") and res.datos["folio_usado"] != str(ticket.get("folio")):
                     # El portal reconoció otro número: se guarda para no volver a probar los demás
                     conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
@@ -373,7 +373,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
                         pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True),
                         paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
-                    guardar_perfil=guardar_perfil)
+                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
                     if receta_nueva:
                         c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
 
@@ -388,6 +388,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if res.estado == "emitido":
                 return guardar_factura(conn, almacen, t, worker, perfil, c, res)
 
+            if res.estado == "no_coincide":
+                # Candado antes de emitir: no se generó nada. El portal vuelve a revisión y se avisa.
+                marcar_portal(conn, c, t, ok=False, mensaje=res.mensaje)
+                return terminar(conn, t, worker, "manual", res.mensaje, captura)
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
             if res.fase == "emitir" or (emitiendo and not auto):
@@ -416,6 +420,24 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
 
 
+def marcar_portal(conn, comercio: dict | None, t: dict, *, ok: bool, mensaje: str | None = None) -> None:
+    """
+    Cada portal se verifica solo: su primera factura correcta lo marca como verificado (para todos los
+    usuarios); una factura o una pantalla que no cuadra lo regresa a revisión y deja un aviso al administrador.
+    """
+    clave = (comercio or {}).get("clave")
+    if ok:
+        if clave:
+            conn.execute("""update comercios set verificado = true, verificado_en = coalesce(verificado_en, now()),
+                            ultima_falla = null where clave = %s and not verificado""", (clave,))
+        return
+    if clave:
+        conn.execute("update comercios set verificado = false, ultima_falla = %s where clave = %s", (mensaje, clave))
+    conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
+                 (clave, t["id"], mensaje))
+    print(f"[aviso] {clave or 'comercio sin clave'}: {mensaje}", flush=True)
+
+
 def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     xml = next((Path(a) for a in res.archivos if a.lower().endswith((".xml", ".zip"))), None)
     pdf = next((Path(a) for a in res.archivos if a.lower().endswith(".pdf")), None)
@@ -437,6 +459,7 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     # Portal aprendido por la IA (escribe el monto): el total del ticket debe coincidir.
     estricto = comercio.get("origen") == "agente"
     problemas = cfdi.validar(c, rfc_receptor=perfil["rfc"], uso_cfdi=t["uso_cfdi"],
+                             nombre=perfil.get("nombre"), cp=perfil.get("cp"), regimen=perfil.get("regimen"),
                              total_ticket=float(t["total"]) if (t["total"] is not None and estricto) else None)
     if not estricto and c.total and (t["total"] is None or abs(float(t["total"]) - float(c.total)) > 0.01):
         datos = {**t["datos"], "total": float(c.total), "total_leido": t["total"] and float(t["total"])}
@@ -465,7 +488,10 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     exportar_local(t, comercio, contenido, pdf.read_bytes() if pdf else None)
 
     if problemas:
-        return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas))
+        marcar_portal(conn, comercio, t, ok=False, mensaje="factura emitida que no cuadra: " + "; ".join(problemas))
+        return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas)
+                        + ". Revisa con el comercio si se puede cancelar y volver a facturar.")
+    marcar_portal(conn, comercio, t, ok=True)
     return terminar(conn, t, worker, "facturado", f"factura {c.serie or ''}{c.folio or ''} UUID {c.uuid}")
 
 
@@ -520,6 +546,9 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
         return terminar(conn, t, worker, "manual", "se emitió la factura pero el PDF no trae folio fiscal: revisar")
     if perfil["rfc"].upper() not in texto.replace(" ", ""):
         problemas.append("el PDF no trae el RFC del cliente")
+    # Mismo candado que antes de emitir: el PDF no debe mostrar otro CP, régimen o uso de CFDI
+    otros, _ = motor.revisar_confirmacion(texto, {**perfil, "uso_cfdi": t["uso_cfdi"]}, {})
+    problemas += otros
     total = float(t["total"]) if t["total"] is not None else None
     total_pdf = total_de_pdf(texto)
     if total is not None and not any(f in texto for f in (f"{total:,.2f}", f"{total:.2f}")):
@@ -555,7 +584,10 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
     except Exception:
         pass
     if problemas:
-        return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas))
+        marcar_portal(conn, comercio, t, ok=False, mensaje="factura emitida que no cuadra: " + "; ".join(problemas))
+        return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas)
+                        + ". Revisa con el comercio si se puede cancelar y volver a facturar.")
+    marcar_portal(conn, comercio, t, ok=True)
     return terminar(conn, t, worker, "facturado", f"factura lista (PDF). Folio fiscal {uuid}")
 
 

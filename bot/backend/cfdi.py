@@ -19,6 +19,13 @@ NS_CFDI = {"http://www.sat.gob.mx/cfd/4", "http://www.sat.gob.mx/cfd/3"}
 NS_TFD = "http://www.sat.gob.mx/TimbreFiscalDigital"
 
 
+def _norm(s: str) -> str:
+    import re
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().upper()
+    return re.sub(r"[^A-Z0-9&Ñ]+", " ", s).strip()
+
+
 class CFDIInvalido(Exception):
     pass
 
@@ -38,6 +45,8 @@ class CFDI:
     subtotal: Decimal
     total: Decimal
     tipo: str
+    receptor_cp: str | None = None
+    receptor_regimen: str | None = None
 
 
 def extraer_xml(contenido: bytes) -> bytes:
@@ -86,14 +95,24 @@ def leer(contenido: bytes) -> CFDI:
         subtotal=Decimal(raiz.get("SubTotal", "0")),
         total=Decimal(raiz.get("Total", "0")),
         tipo=raiz.get("TipoDeComprobante", ""),
+        receptor_cp=receptor.get("DomicilioFiscalReceptor"),
+        receptor_regimen=receptor.get("RegimenFiscalReceptor"),
     )
 
 
 def validar(c: CFDI, *, rfc_receptor: str, total_ticket: float | None,
             rfc_emisor: str | None = None, uso_cfdi: str | None = None,
+            nombre: str | None = None, cp: str | None = None, regimen: str | None = None,
             tolerancia: Decimal = Decimal("1.00")) -> list[str]:
-    """Devuelve una lista de problemas. Vacía = la factura es la que pedimos."""
+    """Devuelve una lista de problemas. Vacía = la factura es la que pedimos (CFDI 4.0: nombre, CP y
+    régimen del receptor deben ser los de su constancia; si no, la factura no sirve para deducir)."""
     problemas = []
+    if nombre and c.receptor_nombre is not None and _norm(c.receptor_nombre) != _norm(nombre):
+        problemas.append(f"nombre del receptor «{c.receptor_nombre}» y en tu perfil es «{nombre}»")
+    if cp and c.receptor_cp and c.receptor_cp != cp:
+        problemas.append(f"código postal {c.receptor_cp} y el tuyo es {cp}")
+    if regimen and c.receptor_regimen and c.receptor_regimen != str(regimen):
+        problemas.append(f"régimen {c.receptor_regimen} y el tuyo es {regimen}")
     if uso_cfdi and (c.uso_cfdi or "").upper() != uso_cfdi.upper():
         problemas.append(f"uso de CFDI {c.uso_cfdi} y se pidió {uso_cfdi}")
     if c.tipo != "I":
