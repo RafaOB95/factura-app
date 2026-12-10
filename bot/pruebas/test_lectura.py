@@ -128,3 +128,24 @@ def test_elige_regimen_por_codigo_o_por_nombre():
 def test_elige_uso_cfdi_por_codigo_o_por_nombre():
     assert motor.elegir_opcion([["G03", "G03 - Gastos en general"]], "G03") == "G03"
     assert motor.elegir_opcion([["3", "Gastos en general"], ["1", "Adquisición de mercancías"]], "G03") == "3"
+
+
+# --- portales lentos -------------------------------------------------------------------------
+
+def test_url_lenta_no_se_descarta():
+    """Un portal que solo tarda lanza PortalLento (se reintenta); uno que no existe devuelve False."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+    from facturador import agente
+
+    class Lenta:
+        def goto(self, *a, **k):
+            raise PWTimeout("Timeout 60000ms exceeded")
+
+    class Rota:
+        def goto(self, *a, **k):
+            raise Exception("net::ERR_NAME_NOT_RESOLVED")
+
+    import pytest
+    with pytest.raises(agente.PortalLento):
+        agente.url_responde(Lenta(), "https://lento.example.com", espera=1)
+    assert agente.url_responde(Rota(), "https://no-existe.example.com", espera=1) is False
