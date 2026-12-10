@@ -11,7 +11,7 @@
 #   "Buscar cliente"). El botón final es <input type=button value="Emitir Factura">.
 # - Plazo: 30 días desde la compra.
 #
-# SIN VERIFICAR (falta correr hasta aquí con un RFC real): qué llena "Buscar cliente" por su cuenta,
+# SIN VERIFICAR desde "Buscar cliente" en adelante (falta correr con un RFC real): qué llena "Buscar cliente" por su cuenta,
 # si el correo es obligatorio y cómo se descargan XML y PDF después de "Emitir Factura".
 nombre: pegaso
 estado: borrador
@@ -39,6 +39,5 @@ pasos:
   - llenar:
       "#correoElectronico": "{perfil.correo}"
     si: perfil.correo
-  - pendiente: "verificar qué completa 'Buscar cliente' (nombre y CP) y revisar el formulario antes de Emitir Factura"
 emitir:
   - pendiente: "falta el flujo de 'Emitir Factura' y la descarga de XML y PDF (borrador: no emite)"
