@@ -404,8 +404,10 @@ def cargar_receta(ruta: Path) -> dict:
 
 def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
-             variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False) -> Resultado:
+             variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
+             paciencia: float = 1) -> Resultado:
     """
+    paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
     reconozca el ticket y se detiene antes del punto de no retorno.
 
@@ -417,7 +419,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     res = Resultado(estado="error", receta=nombre)
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
-           "_timeout_carga": receta.get("timeout_carga", 60)}
+           "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180)}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
@@ -428,7 +430,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
         nav = p.chromium.launch(headless=headless)
         contexto = nav.new_context(accept_downloads=True, locale="es-MX")
         page = contexto.new_page()
-        page.set_default_timeout(receta.get("timeout", 20) * 1000)
+        page.set_default_timeout(min(receta.get("timeout", 20) * paciencia, 90) * 1000)
         try:
             for paso in receta["pasos"]:
                 ejecutar_paso(page, paso, ctx, res, salida)

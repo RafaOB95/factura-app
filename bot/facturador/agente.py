@@ -100,7 +100,7 @@ OBSERVAR_JS = r"""
 
 def observar(page) -> dict:
     try:
-        page.wait_for_load_state("domcontentloaded", timeout=10_000)
+        page.wait_for_load_state("domcontentloaded", timeout=30_000)
     except PWTimeout:
         pass
     return page.evaluate(OBSERVAR_JS)
@@ -440,12 +440,21 @@ def portal_conocido(ticket: dict) -> str | None:
     return next((u for k, u in PORTALES.items() if k in nombre), None)
 
 
-def url_responde(page, url: str) -> bool:
-    try:
-        r = page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-        return r is None or r.status < 400
-    except Exception:
-        return False
+class PortalLento(Exception):
+    """El portal existe pero no terminó de cargar: se reintenta más tarde, nunca se descarta la URL."""
+
+
+def url_responde(page, url: str, espera: float = 60) -> bool:
+    """True si abre; False si no existe o da error (URL mal leída). Si solo tarda, lanza PortalLento."""
+    for intento in range(2):
+        try:
+            r = page.goto(url, wait_until="domcontentloaded", timeout=espera * 1000)
+            return r is None or r.status < 400
+        except PWTimeout:
+            continue          # lento, no inexistente: segundo intento
+        except Exception:
+            return False      # DNS, conexión rechazada, certificado...
+    raise PortalLento(f"el portal {_dominio(url) or url} está muy lento o caído; lo reintentamos solos")
 
 
 def total_cuadra(page, ticket: dict) -> bool:
@@ -463,7 +472,7 @@ def total_cuadra(page, ticket: dict) -> bool:
 def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
                         receta_previa: dict | None = None, headless: bool = True,
                         pedir_captcha=None, log=print,
-                        autorizar: Callable[[], bool] | None = None) -> tuple[Resultado, dict | None, str | None]:
+                        autorizar: Callable[[], bool] | None = None, paciencia: float = 1) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -484,11 +493,12 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         nav = p.chromium.launch(headless=headless)
         contexto = nav.new_context(accept_downloads=True, locale="es-MX")
         page = contexto.new_page()
-        page.set_default_timeout(20_000)
+        page.set_default_timeout(min(45 * paciencia, 90) * 1000)
+        ag.ctx["_timeout_carga"] = min(60 * paciencia, 180)
         try:
             if not emitir:
                 # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena
-                if url and not url_responde(page, url):
+                if url and not url_responde(page, url, espera=min(60 * paciencia, 180)):
                     log(f"[agente] {url} no abre; se busca el portal de la cadena")
                     url = None
                 if not url:
@@ -544,6 +554,12 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             return res, None, None
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
+            return res, None, nombre
+        except (PortalLento, PWTimeout) as e:
+            log(f"[agente] portal lento: {str(e)[:200]}")
+            res.estado = "error"
+            res.mensaje = str(e) if isinstance(e, PortalLento) else \
+                "el portal del comercio está muy lento o caído; lo reintentamos solos"
             return res, None, nombre
         except Exception as e:
             log(f"[agente] error: {type(e).__name__}: {str(e)[:300]}")

@@ -33,6 +33,7 @@ from .almacen import desde_entorno
 
 RAIZ = Path(__file__).resolve().parents[1]
 RECETAS = RAIZ / "facturador" / "recetas"
+MAX_INTENTOS = 8          # 1+2+4+...+64 min ≈ 4 h de reintentos antes de pasarlo a revisión humana
 
 
 # --------------------------------------------------------------------------- utilidades de la cola
@@ -195,6 +196,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
     if not t:
         return None
     emitiendo = t["autorizado_en"] is not None
+    # Cada reintento espera más al portal (x1, x1.5, x2 ... hasta x3): un portal lento acaba entrando
+    paciencia = min(1 + 0.5 * max((t.get("intentos") or 0) - 2, 0), 3)
 
     try:
         # 1. Leer la foto. Lo que el usuario escribió a mano gana sobre lo leído.
@@ -288,7 +291,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 res, receta_nueva, nombre = agente.facturar_con_agente(
                     cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
-                    log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto)
+                    log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
+                    paciencia=paciencia)
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
                     emitiendo = True
                 auto = (auto or nonlocal_auto[0]) and res.fase != "emitir"
@@ -309,7 +313,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     emitiendo = auto = True
                 res = motor.facturar_probando(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
                                               headless=headless, variables=c["variables"], pedir_captcha=pedir,
-                                              permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo)
+                                              permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
+                                              paciencia=paciencia)
                 if res.datos.get("folio_usado") and res.datos["folio_usado"] != str(ticket.get("folio")):
                     # El portal reconoció otro número: se guarda para no volver a probar los demás
                     conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
@@ -350,6 +355,11 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if res.estado == "incompleta":
                 falta_dato = "falta el dato" in res.mensaje
                 return terminar(conn, t, worker, "rechazado" if falta_dato else "manual", res.mensaje, captura)
+            if t["intentos"] >= MAX_INTENTOS:
+                # Ya no es lentitud pasajera: lo ve una persona en vez de reintentar para siempre
+                return terminar(conn, t, worker, "manual",
+                                f"después de {t['intentos']} intentos el portal sigue sin responder: "
+                                f"lo revisamos nosotros. Último error: {res.mensaje}", captura)
             return terminar(conn, t, worker, "error", res.mensaje, captura,
                             reintentar_en=60 * 2 ** min(t["intentos"], 6))
 
