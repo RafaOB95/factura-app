@@ -147,6 +147,13 @@ HERRAMIENTAS = [
      "usuario y él escribe el código. ref_imagen = la imagen, ref_campo = donde va el código.",
      "input_schema": {"type": "object", "properties": {
          "ref_imagen": {"type": "string"}, "ref_campo": {"type": "string"}}, "required": ["ref_imagen", "ref_campo"]}},
+    {"name": "preguntar_usuario", "description": "El portal pide un dato del CLIENTE que no está en los DATOS ni en el "
+     "ticket (p. ej. domicilio fiscal, colonia, número exterior, giro, una opción de lista que no sabes cuál es). "
+     "Se le pregunta al cliente en la app y el motor llena los campos con su respuesta; si es un <select>, el cliente "
+     "elige de las mismas opciones del portal. refs = los campos a preguntar; motivo = una frase para el cliente.",
+     "input_schema": {"type": "object", "properties": {
+         "refs": {"type": "array", "items": {"type": "string"}}, "motivo": {"type": "string"}},
+         "required": ["refs", "motivo"]}},
     {"name": "ver_pantalla", "description": "Devuelve una captura de la página si el texto no basta para entenderla.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "antes_de_emitir", "description": "Llámalo cuando el portal ya aceptó el ticket y el SIGUIENTE clic "
@@ -161,7 +168,7 @@ HERRAMIENTAS = [
          "required": ["ref", "tipo"]}},
     {"name": "terminar", "description": "Termina. estado: 'listo' (factura emitida y descargada, o enviada al correo), "
      "'rechazado' (el portal no reconoce el ticket, ya fue facturado o venció; pon el mensaje del portal), "
-     "'no_puedo' (falta un dato, reCAPTCHA de casilla, pide crear cuenta, no hay portal...).",
+     "'no_puedo' (falta un dato que no se puede preguntar, reCAPTCHA de casilla, pide crear cuenta, no hay portal...).",
      "input_schema": {"type": "object", "properties": {
          "estado": {"type": "string", "enum": ["listo", "rechazado", "no_puedo"]}, "mensaje": {"type": "string"}},
          "required": ["estado", "mensaje"]}},
@@ -176,7 +183,8 @@ nunca escribiendo el valor a mano: lo que hagas se guarda como receta para otros
 - Filtros disponibles en plantillas: monto2 (2 decimales), entero_si_cabe, fecha_dmy (dd/mm/aaaa), fecha_ymd_diagonal, \
 sin_espacios, sin_diagonal, sin_guiones, sin_ceros, mayus, rfc_base, homoclave, regimen_nombre, uso_nombre, forma_pago_texto, dia.
 - Si el portal pide un dato del ticket que no está en los DATOS, búscalo en el TEXTO DEL TICKET y regístralo con dato_del_ticket. \
-Si no está, termina con no_puedo diciendo qué falta.
+Si no está y es un dato del CLIENTE (domicilio, colonia, una opción que no sabes cuál elegir), usa preguntar_usuario: \
+el cliente lo escribe o lo elige en la app. Solo si tampoco se puede preguntar, termina con no_puedo diciendo qué falta.
 - Persona física si el RFC del cliente tiene 13 caracteres; moral si tiene 12.
 - Cierra avisos de cookies o promociones si estorban. No crees cuentas ni inicies sesión: si el portal lo exige, termina con no_puedo.
 - Nunca intentes leer ni saltar un CAPTCHA tú mismo: usa la herramienta captcha (imagen) o termina con no_puedo (casilla reCAPTCHA).
@@ -310,6 +318,11 @@ class Agente:
             return (f"Registrado {{ticket.{a['nombre']}}} = {v}", None)
         elif nombre == "captcha":
             self._paso(page, {"captcha_usuario": {"imagen": sel(a["ref_imagen"]), "campo": sel(a["ref_campo"])}}, res, fase)
+        elif nombre == "preguntar_usuario":
+            sels = [sel(r) for r in a["refs"]]
+            self._paso(page, {"completar_vacios": {"campos": sels, "motivo": a.get("motivo") or "El portal pide estos datos"}},
+                       res, fase)
+            return ("Listo: el cliente respondió y los campos quedaron llenos.", None)
         elif nombre == "ver_pantalla":
             return ("__captura__", None)
         elif nombre == "antes_de_emitir":
@@ -472,7 +485,8 @@ def total_cuadra(page, ticket: dict) -> bool:
 def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
                         receta_previa: dict | None = None, headless: bool = True,
                         pedir_captcha=None, log=print,
-                        autorizar: Callable[[], bool] | None = None, paciencia: float = 1) -> tuple[Resultado, dict | None, str | None]:
+                        autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
+                        preguntar=None, respuestas: dict | None = None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -495,6 +509,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         page = contexto.new_page()
         page.set_default_timeout(min(45 * paciencia, 90) * 1000)
         ag.ctx["_timeout_carga"] = min(60 * paciencia, 180)
+        ag.ctx["_preguntar"], ag.ctx["_respuestas"] = preguntar, dict(respuestas or {})
         try:
             if not emitir:
                 # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena

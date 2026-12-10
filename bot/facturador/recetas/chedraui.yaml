@@ -35,10 +35,14 @@ pasos:
   - clic: "#btnClose"
     opcional: true
   # Datos del cliente: vienen precargados si el RFC ya facturó en Chedraui
-  - exigir_js:
+  - esperar_js:     # la precarga del domicilio puede llegar después del formulario
       codigo: "!!document.getElementById('txtCalle') && document.getElementById('txtCalle').value.trim() !== ''"
-      espera: 20     # la precarga del domicilio puede llegar después del formulario
-      mensaje: "Chedraui no precargó el domicilio de este RFC (pasa cuando nunca ha facturado ahí): falta el domicilio fiscal completo"
+      segundos: 20
+      obligatorio: false
+  # Si Chedraui no conoce el RFC, deja el domicilio vacío: se le pregunta al usuario (una sola vez por ticket)
+  - completar_vacios:
+      ancla: "#txtCalle"
+      motivo: "Chedraui pide el domicilio fiscal (solo la primera vez que facturas ahí)"
   - llenar:
       "#txtEmail": "{perfil.correo}"
       "#txtEmail2": "{perfil.correo}"

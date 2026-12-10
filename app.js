@@ -130,7 +130,8 @@ function venceDe(t) {
 const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave === t.comercio_clave)?.nombre || "Ticket por revisar";
 
 function itemTicket(t) {
-  const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" } : ESTADOS[t.estado];
+  const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" }
+    : t.pregunta ? { t: "Te preguntamos algo", c: "p-warn p-run" } : ESTADOS[t.estado];
   return `<li><button class="item" data-abrir="${t.id}">
     <span class="com">${esc(nombreComercio(t))}</span>
     <span class="monto">${pesos(t.total ?? t.datos?.total)}</span>
@@ -140,7 +141,7 @@ function itemTicket(t) {
 
 function vTickets() {
   const ts = tickets.filter(t => t.estado !== "facturado");
-  const accion = ts.filter(t => t.captcha_pedido || ["leido", "listo", "requiere_usuario", "rechazado"].includes(t.estado));
+  const accion = ts.filter(t => t.captcha_pedido || t.pregunta || ["leido", "listo", "requiere_usuario", "rechazado"].includes(t.estado));
   const pronto = ts.filter(t => t.vence && diasA(t.vence) <= 7 && diasA(t.vence) >= 0);
   const curso = ts.filter(t => ["subido", "en_cola", "procesando", "por_emitir", "error", "manual"].includes(t.estado));
   const grupos = { accion, pronto, curso };
@@ -327,6 +328,24 @@ async function subirAdjuntos(archivos) {
 }
 
 /* ------------------------------------------------------------------ hoja de detalle */
+// El portal pidió algo que no teníamos: texto libre o la misma lista de opciones del portal
+function formPregunta(t) {
+  const q = t.pregunta || {};
+  const campos = (q.campos || []).map((c, i) => {
+    const id = `qCampo${i}`, sel = esc(c.sel), val = c.valor || "";
+    const control = c.opciones
+      ? `<select id="${id}" data-preg="${sel}"><option value="">Elige…</option>${c.opciones.map(([v, txt]) =>
+          `<option value="${esc(v)}"${String(v) === String(val) ? " selected" : ""}>${esc(txt)}</option>`).join("")}</select>`
+      : `<input id="${id}" type="text" data-preg="${sel}" value="${esc(val)}" autocomplete="off">`;
+    return `<label class="campo" for="${id}">${esc(c.etiqueta || "Dato")}${control}</label>`;
+  }).join("");
+  return `<div class="caja aviso"><p><b>${esc(q.motivo || "El portal pide un dato")}</b></p>
+      <p class="mini">Lo llenamos en el portal con lo que escribas. Si un dato no aplica (p. ej. número interior), déjalo vacío.</p>
+      ${q.captura ? `<details><summary class="mini">Ver cómo se ve en el portal</summary><img class="foto-mini" id="imgPreg" alt="Formulario del portal"></details>` : ""}
+      ${campos}
+      <button class="btn prim full" data-responder>Enviar</button></div>`;
+}
+
 async function pintarHoja() {
   const t = tickets.find(x => x.id === abierto);
   if (!t) { abierto = null; $("capaHoja").innerHTML = ""; return; }
@@ -339,6 +358,7 @@ async function pintarHoja() {
       <img class="captcha-img" id="imgCap" alt="Código de seguridad">
       <label class="campo" for="hCap">Código<input class="mono" id="hCap" type="text" autocomplete="off" autocapitalize="characters"></label>
       <button class="btn prim full" data-captcha>Enviar código</button></div>`;
+  else if (t.pregunta) accion = formPregunta(t);
   else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
   else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
@@ -380,6 +400,7 @@ async function pintarHoja() {
     else $("imgTicket").src = foto;
   }
   if (t.captcha_pedido) { const c = await urlFirmada(t.captcha_path, { cache: false }); if (c && $("imgCap")) $("imgCap").src = c; }
+  if (t.pregunta?.captura && $("imgPreg")) { const c = await urlFirmada(t.pregunta.captura, { cache: false }); if (c) $("imgPreg").src = c; }
 }
 
 /* ------------------------------------------------------------------ foto: se reduce antes de subir */
@@ -540,6 +561,17 @@ document.addEventListener("click", async ev => {
     const r = await sb.rpc("responder_captcha", { p_id: t.id, p_codigo: c });
     return toast(r.data ? "Código enviado; seguimos en el portal." : "El código ya expiró; te pediremos otro.");
   }
+  if ("responder" in el.dataset && t) {
+    const resp = {};
+    document.querySelectorAll("[data-preg]").forEach(i => resp[i.dataset.preg] = i.value.trim());
+    const faltan = [...document.querySelectorAll("select[data-preg]")].filter(i => !i.value);
+    if (faltan.length) return toast("Elige una opción en cada lista.");
+    el.disabled = true;
+    const r = await sb.rpc("responder_pregunta", { p_id: t.id, p_respuesta: resp });
+    if (r.error) { el.disabled = false; return toast("No se pudo enviar: " + r.error.message); }
+    t.pregunta = null; pintar();
+    return toast(r.data === "expirada" ? "Esa pregunta ya no está activa." : "Gracias, seguimos en el portal.");
+  }
   if ("borrar" in el.dataset && t) {
     if (el.dataset.seguro !== "1") { el.dataset.seguro = "1"; el.textContent = "Toca otra vez para borrar"; return; }
     const r = await sb.from("tickets").delete().eq("id", t.id);
@@ -572,6 +604,7 @@ async function alEntrar(session) {
       for (const t of tickets) {
         const a = antes.get(t.id);
         if (t.captcha_pedido && !a?.captcha_pedido) toast(`${nombreComercio(t)}: escribe el código de seguridad`);
+        if (t.pregunta && !a?.pregunta) toast(`${nombreComercio(t)}: el portal pide un dato, ábrelo para responder`);
         if (t.estado === "facturado" && a && a.estado !== "facturado") toast(`Factura lista: ${nombreComercio(t)}`);
       }
     }).subscribe();

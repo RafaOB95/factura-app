@@ -178,6 +178,92 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
     _ejecutar_accion(page, paso, ctx, res, salida)
 
 
+# --------------------------------------------------------------------------- preguntar al usuario
+
+# Describe un campo del formulario para mostrárselo al usuario: su etiqueta y, si es lista, las opciones del portal
+DESCRIBIR_CAMPO_JS = """el => {
+  const limpio = s => (s || '').replace(/\\s+/g, ' ').replace(/[*:]+\\s*$/, '').trim();
+  let etiqueta = '';
+  if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) etiqueta = l.innerText; }
+  if (!etiqueta) etiqueta = el.getAttribute('aria-label') || el.placeholder || el.title || '';
+  if (!etiqueta) { const td = el.closest('td'); const prev = td && td.previousElementSibling; if (prev) etiqueta = prev.innerText; }
+  if (!etiqueta) { const l = el.closest('label'); if (l) etiqueta = l.innerText; }
+  if (!etiqueta) { let p = el.previousElementSibling; while (p && !limpio(p.innerText)) p = p.previousElementSibling; if (p) etiqueta = p.innerText; }
+  etiqueta = limpio(etiqueta) || el.name || el.id || 'Dato';
+  const opciones = el.tagName === 'SELECT'
+    ? [...el.options].filter(o => o.text.trim() && !/^\\s*-*\\s*(selecciona|elige|seleccione)/i.test(o.text))
+        .map(o => [o.value, o.text.trim()])
+    : null;
+  return {etiqueta: etiqueta.slice(0, 80), opciones, valor: el.value || ''};
+}"""
+
+# Campos vacíos y visibles cerca de un ancla (el bloque de formulario donde está), con un selector estable para cada uno
+VACIOS_JS = """([ancla]) => {
+  const campo = e => e.matches('input:not([type]),input[type=text],input[type=number],input[type=tel],input[type=email],textarea,select');
+  const visible = e => !!(e.offsetWidth || e.offsetHeight) && !e.disabled && !e.readOnly;
+  const vacio = e => e.tagName === 'SELECT' ? (!e.value || /^(-1|0)$/.test(e.value)) : !e.value.trim();
+  let raiz = document.body;
+  const a = ancla && document.querySelector(ancla);
+  if (a) { raiz = a; while (raiz.parentElement && raiz.querySelectorAll('input,select,textarea').length < 4) raiz = raiz.parentElement; }
+  const sel = e => e.id ? '#' + CSS.escape(e.id) : (e.name ? e.tagName.toLowerCase() + '[name="' + e.name + '"]' : null);
+  return [...raiz.querySelectorAll('input,select,textarea')]
+    .filter(e => campo(e) && visible(e) && vacio(e) && e.type !== 'email' && !/captcha|codigo|c[oó]digo|buscar|search|mail|correo/i.test((e.id || '') + (e.name || '')))
+    .map(sel).filter(Boolean);
+}"""
+
+
+def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultado, motivo: str,
+                     opciones_extra: dict | None = None) -> None:
+    """
+    Pide al usuario los valores de estos campos (texto o, si es lista, una de las opciones del portal) y los llena.
+    Usa primero las respuestas que el usuario ya dio para este ticket. Sin quien responda, se detiene.
+    """
+    previas = ctx.get("_respuestas") or {}
+    campos = []
+    for sel in selectores:
+        d = localizar(page, sel).evaluate(DESCRIBIR_CAMPO_JS)
+        if opciones_extra and sel in opciones_extra:
+            d["opciones"] = opciones_extra[sel]
+        d["sel"] = sel
+        if previas.get(sel) not in (None, ""):
+            d["valor"] = previas[sel]
+        campos.append(d)
+
+    def valida(c):   # ya respondido (vacío cuenta: el usuario lo dejó en blanco a propósito)
+        v = previas.get(c["sel"])
+        return v is not None and (v == "" or not c["opciones"] or any(str(v) == o[0] for o in c["opciones"]))
+
+    if all(valida(c) for c in campos):
+        respuesta = {c["sel"]: previas[c["sel"]] for c in campos}
+        res.bitacora.append(f"uso respuestas previas del usuario: {', '.join(c['etiqueta'] for c in campos)}")
+    else:
+        preguntar = ctx.get("_preguntar")
+        nombres = ", ".join(c["etiqueta"] for c in campos)
+        if not preguntar:
+            raise RequiereUsuario(f"{motivo}: {nombres}")
+        try:
+            png = page.screenshot(full_page=False)
+        except Exception:
+            png = None
+        respuesta = preguntar(motivo, campos, png)
+        if not respuesta:
+            raise RequiereUsuario(f"{motivo}. Te lo preguntamos en la app: {nombres}")
+        previas.update(respuesta)
+        ctx["_respuestas"] = previas
+
+    for c in campos:
+        v = str(respuesta.get(c["sel"]) or "").strip()
+        if not v:
+            continue        # el usuario lo dejó vacío (p. ej. número interior); si era obligatorio, el portal lo dirá
+        el = localizar(page, c["sel"])
+        if c["opciones"] is not None:
+            el.select_option(v)
+        else:
+            el.fill(v)
+        el.dispatch_event("change")
+    res.bitacora.append(f"datos del usuario: {', '.join(c['etiqueta'] for c in campos)}")
+
+
 def _js_seguro(page: Page, codigo: str):
     """Evalúa JS; si la página está a media navegación (postback) cuenta como 'todavía no'."""
     try:
@@ -207,14 +293,27 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
 
     elif accion == "llenar":
         for sel, val in arg.items():
+            try:
+                valor = resolver(val, ctx)
+            except RecetaIncompleta:
+                if not ctx.get("_preguntar") and not (ctx.get("_respuestas") or {}).get(sel):
+                    raise
+                preguntar_campos(page, [sel], ctx, res, "El portal pide un dato que no tenemos")
+                continue
             el = localizar(page, sel)
-            el.fill(resolver(val, ctx))
+            el.fill(valor)
             el.dispatch_event("change")
             el.blur()   # muchos portales cargan opciones al salir del campo (p. ej. régimen tras el RFC)
 
     elif accion == "seleccionar":
         for sel, val in arg.items():
-            v = resolver(val, ctx)
+            try:
+                v = resolver(val, ctx)
+            except RecetaIncompleta:
+                if not ctx.get("_preguntar") and not (ctx.get("_respuestas") or {}).get(sel):
+                    raise
+                preguntar_campos(page, [sel], ctx, res, "El portal pide un dato que no tenemos")
+                continue
             el = localizar(page, sel)
             # Algunos portales llenan el combo después de buscar al cliente: se espera a que aparezca la opción
             limite, elegida = time.time() + 15, None
@@ -225,6 +324,10 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                     break
                 time.sleep(0.5)
             if elegida is None:
+                if opciones and (ctx.get("_preguntar") or (ctx.get("_respuestas") or {}).get(sel)):
+                    # No encontramos la opción: el usuario elige de la misma lista del portal
+                    preguntar_campos(page, [sel], ctx, res, f"El portal no tiene la opción «{v}»; elige la correcta")
+                    continue
                 visibles = ", ".join(o[1].strip()[:30] for o in opciones[:6]) or "sin opciones"
                 raise PortalError(f"el portal no ofrece la opción '{v}' en {sel} (ofrece: {visibles})")
             el.select_option(elegida)
@@ -263,11 +366,25 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 raise PortalError(resolver(arg.get("mensaje", "el portal no aceptó los datos"), ctx))
             time.sleep(1)
 
+    elif accion == "completar_vacios":
+        # Los campos que el portal deja vacíos (p. ej. domicilio de un RFC que nunca facturó ahí) los llena el usuario.
+        # campos: lista de selectores; o ancla: un campo del bloque y se toman todos los vacíos de ese bloque.
+        arg = arg or {}
+        if arg.get("campos"):
+            vacios = [c for c in arg["campos"] if localizar(page, c).evaluate(
+                "e => e.tagName === 'SELECT' ? (!e.value || /^(-1|0)$/.test(e.value)) : !e.value.trim()")]
+        else:
+            vacios = page.evaluate(VACIOS_JS, [arg.get("ancla")])
+        if vacios:
+            preguntar_campos(page, vacios, ctx, res, resolver(arg.get("motivo", "El portal pide estos datos"), ctx))
+
     elif accion == "esperar_js":
         # Espera hasta que la condición sea verdadera (p. ej. que cargue el siguiente formulario)
         codigo, limite = resolver(arg["codigo"], ctx), time.time() + float(arg.get("segundos", 60))
         while not _js_seguro(page, codigo):
             if time.time() >= limite:
+                if arg.get("obligatorio") is False:
+                    return
                 raise PortalError(resolver(arg.get("mensaje", "el portal no terminó de cargar"), ctx))
             time.sleep(1)
 
@@ -427,7 +544,7 @@ def cargar_receta(ruta: Path) -> dict:
 def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
              variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
-             paciencia: float = 1) -> Resultado:
+             paciencia: float = 1, preguntar=None, respuestas: dict | None = None) -> Resultado:
     """
     paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
@@ -441,7 +558,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     res = Resultado(estado="error", receta=nombre)
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
-           "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180)}
+           "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
+           "_preguntar": preguntar, "_respuestas": dict(respuestas or {})}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
