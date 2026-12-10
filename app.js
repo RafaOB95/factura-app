@@ -365,7 +365,7 @@ async function pintarHoja() {
         </div>
         ${accion}
         <div class="papel"><dl>
-          ${Object.entries(d).filter(([k]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota", "faltan", "lector", "portal", "texto"].includes(k)).map(([k, v]) =>
+          ${Object.entries(d).filter(([k]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota", "faltan", "lector", "portal", "texto", "candidatos", "numeros", "lectura_conflictos", "lectura_faltan"].includes(k)).map(([k, v]) =>
               k === "forma_pago_sat" ? fila("pago", (FORMAS_PAGO.find(f => f[0] === v) || [, v])[1])
               : fila(ETIQUETAS[k] || k.replace(/_/g, " "), v)).join("")}
           ${fila("uso", t.uso_cfdi)}${fila("nota", d.nota)}

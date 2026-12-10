@@ -111,3 +111,20 @@ def test_respeta_el_maximo_de_intentos():
     with patch.object(motor, "facturar", lambda *a, **k: (llamadas.append(1), _res("rechazado", "Datos no encontrados"))[1]):
         r = motor.facturar_probando(RECETA, ticket, {}, max_intentos=3)
     assert len(llamadas) == 3 and r.estado == "rechazado"
+
+
+# ---- selección en combos del portal (régimen y uso de CFDI)
+def test_elige_regimen_por_codigo_o_por_nombre():
+    por_codigo = [["", "Seleccione"], ["601", "601 - General de Ley Personas Morales"], ["612", "612 - Personas Físicas"]]
+    por_nombre = [["1", "Seleccione"], ["7", "Personas Físicas con Actividades Empresariales y Profesionales"]]
+    suelto = [["a", "Régimen 612 (PF)"], ["b", "Régimen 601"]]
+    assert motor.elegir_opcion(por_codigo, "612") == "612"
+    assert motor.elegir_opcion(por_nombre, "612") == "7"
+    assert motor.elegir_opcion(suelto, "612") == "a"
+    assert motor.elegir_opcion([["", "Seleccione"]], "612") is None
+    assert motor.elegir_opcion([["601", "601 - General"]], "612") is None
+
+
+def test_elige_uso_cfdi_por_codigo_o_por_nombre():
+    assert motor.elegir_opcion([["G03", "G03 - Gastos en general"]], "G03") == "G03"
+    assert motor.elegir_opcion([["3", "Gastos en general"], ["1", "Adquisición de mercancías"]], "G03") == "3"

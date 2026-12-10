@@ -77,6 +77,9 @@ REGIMENES = {
     "605": "Sueldos y Salarios", "606": "Arrendamiento", "608": "Demás ingresos",
     "612": "Actividades Empresariales y Profesionales", "616": "Sin obligaciones fiscales",
     "621": "Incorporación Fiscal", "625": "Plataformas Tecnológicas", "626": "Simplificado de Confianza",
+    "607": "Enajenación o Adquisición de Bienes", "610": "Residentes en el Extranjero sin Establecimiento Permanente",
+    "611": "Ingresos por Dividendos", "614": "Ingresos por intereses", "615": "Ingresos por obtención de premios",
+    "622": "Actividades Agrícolas, Ganaderas, Silvícolas y Pesqueras", "624": "Coordinados",
 }
 USOS_CFDI = {"G01": "Adquisición de mercancias", "G03": "Gastos en general", "S01": "Sin efectos fiscales",
              "D01": "Honorarios médicos"}
@@ -196,16 +199,17 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         for sel, val in arg.items():
             v = resolver(val, ctx)
             el = localizar(page, sel)
-            # Acepta el valor exacto o una opción cuyo texto empiece con el código (p. ej. "612")
-            opciones = el.evaluate("s => [...s.options].map(o => [o.value, o.text])")
-            elegida = next((o[0] for o in opciones if o[0] == v or o[0].endswith(":" + v)
-                            or o[1].strip().startswith(v) or o[1].strip().startswith(f"({v})")), None)
-            if elegida is None and len(v) >= 4:
-                # Portales que muestran solo el nombre ("Personas Físicas con Actividades Empresariales...")
-                nv = _normal(v)
-                elegida = next((o[0] for o in opciones if nv in _normal(o[1])), None)
+            # Algunos portales llenan el combo después de buscar al cliente: se espera a que aparezca la opción
+            limite, elegida = time.time() + 15, None
+            while True:
+                opciones = el.evaluate("s => [...s.options].map(o => [o.value, o.text])")
+                elegida = elegir_opcion(opciones, v)
+                if elegida is not None or time.time() > limite:
+                    break
+                time.sleep(0.5)
             if elegida is None:
-                raise PortalError(f"el portal no ofrece la opción '{v}' en {sel}")
+                visibles = ", ".join(o[1].strip()[:30] for o in opciones[:6]) or "sin opciones"
+                raise PortalError(f"el portal no ofrece la opción '{v}' en {sel} (ofrece: {visibles})")
             el.select_option(elegida)
 
     elif accion == "marcar":
@@ -350,6 +354,29 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         raise RecetaIncompleta(f"acción desconocida en la receta: {accion}")
 
     res.bitacora.append(f"ok {accion}")
+
+
+def elegir_opcion(opciones: list, v: str):
+    """Valor de la opción de un combo que corresponde a `v` (código del SAT o nombre), o None."""
+    v = str(v)
+    # Valor exacto, o una opción cuyo texto empiece con el código (p. ej. "612 - Personas Físicas...")
+    elegida = next((o[0] for o in opciones if o[0] == v or o[0].endswith(":" + v)
+                    or o[1].strip().startswith(v) or o[1].strip().startswith(f"({v})")), None)
+    if elegida is None and len(v) >= 4:
+        # Portales que muestran solo el nombre ("Personas Físicas con Actividades Empresariales...")
+        nv = _normal(v)
+        elegida = next((o[0] for o in opciones if nv in _normal(o[1])), None)
+    if elegida is None:
+        # Código del SAT (612, G03...) y el portal muestra el nombre: se busca por el nombre oficial
+        nombre = REGIMENES.get(v) or USOS_CFDI.get(v)
+        if nombre:
+            nn = _normal(nombre)
+            elegida = next((o[0] for o in opciones if nn in _normal(o[1])), None)
+    if elegida is None and len(v) < 4:
+        # El código aparece suelto en el texto o en el valor ("Régimen 612", "G03-Gastos")
+        patron = re.compile(rf"(?<![0-9A-Za-z]){re.escape(v)}(?![0-9A-Za-z])", re.I)
+        elegida = next((o[0] for o in opciones if patron.search(o[1]) or patron.search(o[0])), None)
+    return elegida
 
 
 def _normal(s: str) -> str:
