@@ -168,8 +168,8 @@ function vNuevo() {
           <span class="mini">Que se vea completo, con RFC, folio y total.</span>
           <input id="inFoto" type="file" accept="image/*" capture="environment">
         </label>
-        <label class="btn full" for="inArchivo" style="margin-top:8px">Subir foto o archivo (PDF)
-          <input id="inArchivo" type="file" accept="image/*,application/pdf,.pdf" hidden></label>`}
+        <label class="btn full" for="inArchivo" style="margin-top:8px">Subir fotos o PDF (puedes elegir varios)
+          <input id="inArchivo" type="file" accept="image/*,application/pdf,.pdf" multiple hidden></label>`}
     <form class="caja" id="fTicket">
       <p class="mini">Con la foto basta. Nosotros leemos el ticket y hacemos la factura.</p>
       <details><summary class="mini">Agregar datos a mano (opcional)</summary>
@@ -419,6 +419,43 @@ document.addEventListener("submit", async ev => {
   if (f.id === "fTicket") return enviarTicket();
 });
 
+// Prepara un archivo para subirlo: los PDF tal cual (máx. 10 MB), las fotos reducidas
+async function prepararArchivo(f) {
+  if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
+    if (f.size > 10e6) throw new Error("pesa más de 10 MB");
+    return { blob: f, pdf: true, nombre: f.name };
+  }
+  return { blob: await reducir(f), nombre: f.name };
+}
+
+async function crearTicket(archivo, datos, clave) {
+  const id = uuid(), ruta = `${usuario.id}/${id}.${archivo.pdf ? "pdf" : "jpg"}`;
+  const up = await sb.storage.from("tickets").upload(ruta, archivo.blob, { contentType: archivo.pdf ? "application/pdf" : "image/jpeg" });
+  if (up.error) throw up.error;
+  const r = await sb.from("tickets").insert({ id, user_id: usuario.id, perfil_id: perfil.id, foto_path: "tickets/" + ruta, datos,
+    comercio_clave: clave || null, uso_cfdi: perfil.uso_cfdi }).select().single();
+  if (r.error) throw r.error;
+  return r.data;
+}
+
+// Varios tickets de una vez: cada archivo es un ticket y el bot los lee solo (sin datos a mano)
+async function subirVarios(archivos) {
+  if (!perfil) return toast("Primero llena tu perfil fiscal.");
+  if (archivos.length > 20) { toast("Máximo 20 a la vez: subo los primeros 20."); archivos = archivos.slice(0, 20); }
+  vista = "tickets"; abierto = null; pintar();
+  let ok = 0; const fallas = [];
+  for (const [i, f] of archivos.entries()) {
+    toast(`Subiendo ${i + 1} de ${archivos.length}…`);
+    try {
+      tickets.unshift(await crearTicket(await prepararArchivo(f), { capturado_por: "foto" }, null)); ok++; pintar();
+    } catch (e) {
+      fallas.push(`${f.name}: ${/un_ticket_usuario/.test(e.message) ? "ya lo habías subido" : e.message}`);
+    }
+  }
+  toast(fallas.length ? `Subí ${ok} de ${archivos.length}. No se pudieron: ${fallas.join("; ")}`
+                      : `Listo: ${ok} tickets enviados. Los leemos y facturamos solos.`);
+}
+
 async function enviarTicket() {
   if (!foto) return toast("Falta la foto o el archivo del ticket.");
   const clave = $("tCom").value;
@@ -432,13 +469,8 @@ async function enviarTicket() {
   if ($("tNota").value.trim()) datos.nota = $("tNota").value.trim();
   const b = $("bEnviar"); b.disabled = true; b.textContent = "Enviando…";
   try {
-    const id = uuid(), ruta = `${usuario.id}/${id}.${foto.pdf ? "pdf" : "jpg"}`;
-    const up = await sb.storage.from("tickets").upload(ruta, foto.blob, { contentType: foto.pdf ? "application/pdf" : "image/jpeg" });
-    if (up.error) throw up.error;
-    const r = await sb.from("tickets").insert({ id, user_id: usuario.id, perfil_id: perfil.id, foto_path: "tickets/" + ruta, datos,
-      comercio_clave: c ? clave : null, uso_cfdi: perfil.uso_cfdi }).select().single();
-    if (r.error) throw r.error;
-    tickets.unshift(r.data); foto = null; vista = "tickets"; abierto = r.data.id; pintar();
+    const nuevo = await crearTicket(foto, datos, c ? clave : null);
+    tickets.unshift(nuevo); foto = null; vista = "tickets"; abierto = nuevo.id; pintar();
     toast("Ticket enviado");
   } catch (e) {
     toast(/un_ticket_usuario/.test(e.message) ? "Ese ticket ya lo habías subido." : "No se pudo enviar: " + e.message);
@@ -447,6 +479,7 @@ async function enviarTicket() {
 }
 
 document.addEventListener("change", async ev => {
+  if (ev.target.id === "inArchivo" && ev.target.files.length > 1) return subirVarios([...ev.target.files]);
   if ((ev.target.id === "inFoto" || ev.target.id === "inArchivo") && ev.target.files[0]) {
     const f = ev.target.files[0];
     if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
