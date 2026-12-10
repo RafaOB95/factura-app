@@ -1,0 +1,46 @@
+"""Candado antes de emitir y validación completa del CFDI."""
+from decimal import Decimal
+from facturador import motor
+from backend import cfdi
+
+PERFIL = {"rfc": "XAXX010101AB1", "nombre": "Juana Pérez López", "cp": "01430", "regimen": "612", "uso_cfdi": "G03"}
+
+
+def test_pantalla_correcta():
+    t = "RFC XAXX010101AB1\nJUANA PEREZ LOPEZ\nCódigo postal: 01430\nRégimen fiscal: 612 - Personas físicas\nUso CFDI: G03\nTotal $1,047.69"
+    assert motor.revisar_confirmacion(t, PERFIL, {"total": 1047.69}) == ([], [])
+
+
+def test_portal_con_otro_cp_regimen_y_uso():
+    t = "RFC XAXX010101AB1 Juana Perez Lopez C.P. 06600 Régimen Fiscal 626 Uso de CFDI S01 Total 50.00"
+    problemas, _ = motor.revisar_confirmacion(t, PERFIL, {"total": 50})
+    assert len(problemas) == 3
+
+
+def test_faltan_rfc_y_total():
+    _, faltan = motor.revisar_confirmacion("Datos del cliente", PERFIL, {"total": 10})
+    assert {"RFC", "total", "nombre"} <= set(faltan)
+
+
+def _c(**kw):
+    base = dict(uuid="U", version="4.0", serie=None, folio=None, fecha="", emisor_rfc="E", emisor_nombre=None,
+                receptor_rfc="XAXX010101AB1", receptor_nombre="JUANA PEREZ LOPEZ", uso_cfdi="G03",
+                subtotal=Decimal("10"), total=Decimal("10"), tipo="I", receptor_cp="01430", receptor_regimen="612")
+    base.update(kw)
+    return cfdi.CFDI(**base)
+
+
+def test_cfdi_correcto_ignora_acentos():
+    assert cfdi.validar(_c(), rfc_receptor="XAXX010101AB1", total_ticket=10, uso_cfdi="G03",
+                        nombre="Juana Pérez López", cp="01430", regimen="612") == []
+
+
+def test_cfdi_con_cp_nombre_y_regimen_distintos():
+    p = cfdi.validar(_c(receptor_nombre="JUANA PEREZ", receptor_cp="01000", receptor_regimen="626"),
+                     rfc_receptor="XAXX010101AB1", total_ticket=10, nombre="Juana Pérez López", cp="01430", regimen="612")
+    assert len(p) == 3
+
+
+def test_cp_de_la_tienda_no_bloquea_si_el_del_cliente_aparece():
+    t = "Sucursal Centro C.P. 06600\nCliente XAXX010101AB1 Juana Perez Lopez Domicilio fiscal 01430 Régimen 612 Uso CFDI G03 Total 10.00"
+    assert motor.revisar_confirmacion(t, PERFIL, {"total": 10})[0] == []

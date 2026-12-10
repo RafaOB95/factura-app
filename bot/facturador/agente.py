@@ -486,7 +486,8 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                         receta_previa: dict | None = None, headless: bool = True,
                         pedir_captcha=None, log=print,
                         autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
-                        preguntar=None, respuestas: dict | None = None) -> tuple[Resultado, dict | None, str | None]:
+                        preguntar=None, respuestas: dict | None = None, guardar_perfil=None,
+                        verificado: bool = False) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -510,6 +511,8 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         page.set_default_timeout(min(45 * paciencia, 90) * 1000)
         ag.ctx["_timeout_carga"] = min(60 * paciencia, 180)
         ag.ctx["_preguntar"], ag.ctx["_respuestas"] = preguntar, dict(respuestas or {})
+        ag.ctx["_guardar_perfil"] = guardar_perfil
+        ag.ctx["_verificado"] = verificado
         try:
             if not emitir:
                 # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena
@@ -527,6 +530,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                     res.estado, res.mensaje = "simulado", "el portal reconoce el ticket: listo para facturar"
                     # Emisión automática en la MISMA sesión (sin repetir CAPTCHA), solo si el total cuadra
                     if autorizar and total_cuadra(page, ticket) and autorizar():
+                        motor.verificar_antes_de_emitir(page, ag.ctx, res)
                         res.fase = "emitir"
                         ag._paso(page, ag.pasos_emitir[0], res, "emitir")
                         ag.pasos_emitir = ag.pasos_emitir[:1]
@@ -556,6 +560,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             if not total_cuadra(page, ag.ticket):
                 res.estado, res.mensaje = "rechazado", "el portal no muestra el total del ticket: revisa los datos"
                 return res, None, None
+            motor.verificar_antes_de_emitir(page, ag.ctx, res)
             res.fase = "emitir"
             for paso in receta_previa.get("emitir", [])[:1]:
                 ag._paso(page, paso, res, "emitir")
@@ -569,6 +574,9 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             return res, None, None
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
+            return res, None, nombre
+        except motor.DatosNoCoinciden as e:
+            res.estado, res.mensaje = "no_coincide", str(e)
             return res, None, nombre
         except (PortalLento, PWTimeout) as e:
             log(f"[agente] portal lento: {str(e)[:200]}")

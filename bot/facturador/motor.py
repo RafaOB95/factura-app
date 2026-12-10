@@ -27,6 +27,10 @@ class PortalError(Exception):
     """El portal rechazó algo (ticket no encontrado, datos inválidos...)."""
 
 
+class DatosNoCoinciden(Exception):
+    """Lo que el portal va a facturar no coincide con el cliente o el ticket: no se emite."""
+
+
 class RequiereUsuario(Exception):
     """El portal pide algo que solo una persona puede hacer (CAPTCHA, verificación)."""
 
@@ -212,19 +216,130 @@ VACIOS_JS = """([ancla]) => {
 }"""
 
 
+# Etiquetas de portal → dato del perfil del cliente (se pregunta una vez y sirve en cualquier portal)
+CLAVES_PERFIL = [
+    ("num_int", r"(n[uú]m|no\b|n[uú]mero|#).*int|^int(erior)?\b"),
+    ("num_ext", r"(n[uú]m|no\b|n[uú]mero|#).*ext|^ext(erior)?\b"),
+    ("cp", r"c[oó]digo postal|^c\.?\s?p\.?$"),
+    ("colonia", r"colonia|asentamiento"),
+    ("municipio", r"municipio|alcald|delegaci"),
+    ("estado", r"^estado|entidad federativa|^entidad"),
+    ("ciudad", r"ciudad|poblaci[oó]n|localidad"),
+    ("pais", r"pa[ií]s"),
+    ("telefono", r"tel[eé]fono|celular|m[oó]vil"),
+    ("calle", r"calle|vialidad"),
+]
+
+
+# --------------------------------------------------------------------------- revisar antes de emitir
+
+# Texto visible + lo escrito en los campos + la opción elegida en cada lista: lo que el portal va a facturar
+LEER_FORMULARIO_JS = """() => {
+  const partes = [document.body.innerText || ''];
+  for (const e of document.querySelectorAll('input,select,textarea')) {
+    if (e.type === 'hidden' || e.type === 'password' || !(e.offsetWidth || e.offsetHeight)) continue;
+    if (e.tagName === 'SELECT') { const o = e.options[e.selectedIndex]; if (o) partes.push(o.text + ' ' + o.value); }
+    else if (e.value) partes.push(e.value);
+  }
+  return partes.join('\\n');
+}"""
+
+
+def _norm(s) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().upper()
+    return re.sub(r"[^A-Z0-9]+", " ", s).strip()
+
+
+def revisar_confirmacion(texto: str, perfil: dict, ticket: dict) -> tuple[list[str], list[str]]:
+    """
+    Compara lo que muestra el portal justo antes de emitir con el perfil del cliente y el ticket.
+    Devuelve (problemas, faltan): problemas = el portal muestra OTRO valor (nunca se emite);
+    faltan = no se ve el dato (en un portal aún no verificado tampoco se emite).
+    """
+    problemas, faltan = [], []
+    t = texto.replace("\u00a0", " ")
+    tn = _norm(t)
+    rfc = (perfil.get("rfc") or "").upper()
+    if rfc and rfc not in t.upper().replace(" ", "") and rfc not in tn.replace(" ", ""):
+        faltan.append("RFC")
+    total = ticket.get("total")
+    if total not in (None, ""):
+        v = float(total)
+        formas = {f"{v:.2f}", f"{v:,.2f}", f"{v:.2f}".replace(".", ","),
+                  f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
+        if v.is_integer():
+            formas.add(str(int(v)))
+        if not any(f in t for f in formas):
+            faltan.append("total")
+    cp = perfil.get("cp")
+    if cp:
+        otros = {m for m in re.findall(r"(?:c\.\s?p\.?|c[oó]digo\s+postal|domicilio\s+fiscal)[^0-9\n]{0,25}(\d{5})\b", t, re.I)}
+        if otros and cp not in otros and not re.search(rf"\b{cp}\b", t):
+            problemas.append(f"código postal {', '.join(sorted(otros))} (el tuyo es {cp})")
+    reg = str(perfil.get("regimen") or "")
+    if reg:
+        otros = set(re.findall(r"r[eé]gimen[^0-9\n]{0,60}\b(6\d\d)\b", t, re.I))
+        if otros and reg not in otros and not re.search(rf"\b{reg}\b", t):
+            problemas.append(f"régimen {', '.join(sorted(otros))} (el tuyo es {reg})")
+    uso = (perfil.get("uso_cfdi") or "").upper()
+    if uso:
+        otros = {m.upper() for m in re.findall(r"uso\s+(?:de\s+)?(?:l\s+)?cfdi[^A-Z0-9\n]{0,20}\b([GDI]\d\d|CP01|S01|CN01)\b", t, re.I)}
+        if otros and uso not in otros and not re.search(rf"\b{uso}\b", t, re.I):
+            problemas.append(f"uso de CFDI {', '.join(sorted(otros))} (se pidió {uso})")
+    nombre = _norm(perfil.get("nombre"))
+    if nombre and nombre not in tn:
+        faltan.append("nombre")
+    return problemas, faltan
+
+
+def verificar_antes_de_emitir(page: Page, ctx: dict, res: Resultado) -> None:
+    """Candado automático antes del clic que genera la factura (todas las recetas y el agente)."""
+    try:
+        texto = page.evaluate(LEER_FORMULARIO_JS)
+    except Exception:
+        texto = texto_pagina(page)
+    problemas, faltan = revisar_confirmacion(texto, ctx.get("perfil") or {}, ctx.get("ticket") or {})
+    res.datos["revision_previa"] = {"problemas": problemas, "faltan": faltan}
+    if problemas:
+        raise DatosNoCoinciden("el portal iba a facturar con datos distintos a los tuyos: " + "; ".join(problemas)
+                               + ". No emitimos nada.")
+    criticos = [f for f in faltan if f in ("RFC", "total")]
+    if criticos and not ctx.get("_verificado"):
+        # Portal nuevo o en revisión: sin ver RFC y total no se arriesga una factura
+        raise DatosNoCoinciden(f"no pudimos confirmar en el portal: {', '.join(criticos)}. No emitimos nada; lo revisamos.")
+    if faltan:
+        res.bitacora.append(f"antes de emitir no se vio: {', '.join(faltan)}")
+
+
+def clave_perfil(etiqueta: str) -> str | None:
+    e = (etiqueta or "").strip().lower()
+    return next((k for k, pat in CLAVES_PERFIL if re.search(pat, e)), None)
+
+
 def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultado, motivo: str,
                      opciones_extra: dict | None = None) -> None:
     """
     Pide al usuario los valores de estos campos (texto o, si es lista, una de las opciones del portal) y los llena.
     Usa primero las respuestas que el usuario ya dio para este ticket. Sin quien responda, se detiene.
     """
-    previas = ctx.get("_respuestas") or {}
+    previas = ctx.setdefault("_respuestas", {})
+    perfil = ctx.get("perfil") or {}
     campos = []
     for sel in selectores:
         d = localizar(page, sel).evaluate(DESCRIBIR_CAMPO_JS)
         if opciones_extra and sel in opciones_extra:
             d["opciones"] = opciones_extra[sel]
-        d["sel"] = sel
+        d["sel"], d["clave"] = sel, clave_perfil(d["etiqueta"])
+        # Lo que el cliente ya nos dio en otro portal (o en su perfil) se usa sin volver a preguntar
+        guardado = perfil.get(d["clave"]) if d["clave"] else None
+        if guardado not in (None, "") and previas.get(sel) is None:
+            if d["opciones"]:
+                elegida = elegir_opcion(d["opciones"], str(guardado))
+                if elegida is not None:
+                    previas[sel] = elegida
+            else:
+                previas[sel] = str(guardado)
         if previas.get(sel) not in (None, ""):
             d["valor"] = previas[sel]
         campos.append(d)
@@ -233,23 +348,33 @@ def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultad
         v = previas.get(c["sel"])
         return v is not None and (v == "" or not c["opciones"] or any(str(v) == o[0] for o in c["opciones"]))
 
-    if all(valida(c) for c in campos):
-        respuesta = {c["sel"]: previas[c["sel"]] for c in campos}
-        res.bitacora.append(f"uso respuestas previas del usuario: {', '.join(c['etiqueta'] for c in campos)}")
+    pendientes = [c for c in campos if not valida(c)]
+    respuesta = {c["sel"]: previas[c["sel"]] for c in campos if valida(c)}
+    if not pendientes:
+        res.bitacora.append(f"uso datos que el usuario ya dio: {', '.join(c['etiqueta'] for c in campos)}")
     else:
         preguntar = ctx.get("_preguntar")
-        nombres = ", ".join(c["etiqueta"] for c in campos)
+        nombres = ", ".join(c["etiqueta"] for c in pendientes)
         if not preguntar:
             raise RequiereUsuario(f"{motivo}: {nombres}")
         try:
             png = page.screenshot(full_page=False)
         except Exception:
             png = None
-        respuesta = preguntar(motivo, campos, png)
-        if not respuesta:
+        nuevas = preguntar(motivo, pendientes, png)
+        if not nuevas:
             raise RequiereUsuario(f"{motivo}. Te lo preguntamos en la app: {nombres}")
+        respuesta.update(nuevas)
         previas.update(respuesta)
-        ctx["_respuestas"] = previas
+
+    # Guardar en el perfil del cliente lo que sirve para otros portales (en listas, el TEXTO de la opción)
+    guardar, extra = ctx.get("_guardar_perfil"), {}
+    for c in campos:
+        v = str(respuesta.get(c["sel"]) or "").strip()
+        if c["clave"] and v and (ctx.get("perfil") or {}).get(c["clave"]) in (None, ""):
+            extra[c["clave"]] = next((o[1] for o in c["opciones"] if o[0] == v), v) if c["opciones"] else v
+    if guardar and extra:
+        guardar(extra)
 
     for c in campos:
         v = str(respuesta.get(c["sel"]) or "").strip()
@@ -544,7 +669,8 @@ def cargar_receta(ruta: Path) -> dict:
 def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
              variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
-             paciencia: float = 1, preguntar=None, respuestas: dict | None = None) -> Resultado:
+             paciencia: float = 1, preguntar=None, respuestas: dict | None = None,
+             guardar_perfil=None, verificado: bool = False) -> Resultado:
     """
     paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
@@ -559,7 +685,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
-           "_preguntar": preguntar, "_respuestas": dict(respuestas or {})}
+           "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil,
+           "_verificado": verificado}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
@@ -580,6 +707,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
                 res.mensaje = "todo listo; se detuvo antes de emitir (usa emitir=True para generar la factura)"
                 return res
 
+            verificar_antes_de_emitir(page, ctx, res)
             res.fase = "emitir"
             for paso in receta.get("emitir", []):
                 ejecutar_paso(page, paso, ctx, res, salida)
@@ -587,6 +715,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
 
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
+        except DatosNoCoinciden as e:
+            res.estado, res.mensaje = "no_coincide", str(e)
         except PortalError as e:
             res.estado, res.mensaje = "rechazado", str(e)
         except RecetaIncompleta as e:

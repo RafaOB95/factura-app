@@ -248,6 +248,9 @@ function vFacturas() {
     ${todas.length ? porAnioYMes(todas) : `<div class="vacio">Aún no hay facturas.</div>`}`;
 }
 
+const DOMICILIO = [["calle", "Calle"], ["num_ext", "Número exterior"], ["num_int", "Número interior"], ["colonia", "Colonia"],
+  ["municipio", "Municipio o alcaldía"], ["estado", "Estado"], ["telefono", "Teléfono"]];
+
 function vPerfil() {
   const p = perfil || { regimen: "612", uso_cfdi: "G03", uso_cfdi_modo: "fijo", correo: usuario?.email };
   return `
@@ -267,6 +270,9 @@ function vPerfil() {
       <label class="campo" for="pCor">Correo para recibir facturas<input id="pCor" type="email" value="${esc(p.correo)}" required></label>
       <label class="campo" for="pUso">Uso de CFDI para todos los tickets
         <select id="pUso">${USOS.map(([c, n]) => `<option value="${c}" ${p.uso_cfdi === c ? "selected" : ""}>${c} · ${n}</option>`).join("")}</select></label>
+      <details${Object.keys(p.datos_extra || {}).length ? " open" : ""}><summary class="mini">Domicilio fiscal (solo algunos portales lo piden; si falta, te lo preguntamos)</summary>
+        ${DOMICILIO.map(([k, n]) => `<label class="campo" for="pX_${k}">${n}<input id="pX_${k}" data-extra="${k}" type="text" value="${esc((p.datos_extra || {})[k] || "")}"></label>`).join("")}
+      </details>
       <button class="btn prim full" type="submit">${perfil ? "Guardar cambios" : "Guardar y empezar"}</button>
     </form>
     <p class="mini">Sesión: ${esc(usuario?.email)}</p>
@@ -391,7 +397,8 @@ async function pintarHoja() {
           ${fila("uso", t.uso_cfdi)}${fila("nota", d.nota)}
         </dl><div class="total"><span>TOTAL</span><span>${pesos(t.total ?? d.total)}</span></div></div>
         <img class="foto-mini" id="imgTicket" alt="Foto del ticket">
-        ${["subido", "leido", "rechazado", "vencido", "manual"].includes(t.estado) && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
+        ${["subido", "leido", "en_cola", "listo", "requiere_usuario", "rechazado", "manual", "error", "vencido"].includes(t.estado)
+          && !t.tomado_por && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
       </div>
     </section>`;
   const foto = await urlFirmada(t.foto_path);
@@ -432,6 +439,10 @@ document.addEventListener("submit", async ev => {
     const datos = { user_id: usuario.id, rfc, nombre: v("pNom").toUpperCase(), nombres: v("pNombres").toUpperCase() || null,
       apellidos: v("pApellidos").toUpperCase() || null, cp: v("pCp"), regimen: v("pReg"), correo: v("pCor"),
       uso_cfdi: v("pUso"), uso_cfdi_modo: "fijo", predeterminado: true };
+    // Domicilio y otros datos que pidieron los portales: se conservan los que no están en el formulario
+    const extra = { ...(perfil?.datos_extra || {}) };
+    document.querySelectorAll("[data-extra]").forEach(i => { const x = i.value.trim(); if (x) extra[i.dataset.extra] = x; else delete extra[i.dataset.extra]; });
+    datos.datos_extra = extra;
     const r = perfil ? await sb.from("perfiles_fiscales").update(datos).eq("id", perfil.id).select().single()
                      : await sb.from("perfiles_fiscales").insert(datos).select().single();
     if (r.error) return toast("No se pudo guardar: " + r.error.message);
@@ -574,8 +585,9 @@ document.addEventListener("click", async ev => {
   }
   if ("borrar" in el.dataset && t) {
     if (el.dataset.seguro !== "1") { el.dataset.seguro = "1"; el.textContent = "Toca otra vez para borrar"; return; }
-    const r = await sb.from("tickets").delete().eq("id", t.id);
+    const r = await sb.from("tickets").delete().eq("id", t.id).select("id");
     if (r.error) return toast("No se pudo borrar: " + r.error.message);
+    if (!r.data?.length) return toast("Ahora mismo lo estamos procesando; bórralo en un momento.");
     tickets = tickets.filter(x => x !== t); abierto = null; pintar(); return toast("Ticket borrado");
   }
   if ("salir" in el.dataset) { await sb.auth.signOut(); return; }
