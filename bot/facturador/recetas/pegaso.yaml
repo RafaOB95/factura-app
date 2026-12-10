@@ -1,4 +1,7 @@
 # Pegaso Tecnología — Farmacia San Pablo. Sin CAPTCHA.
+# Primer formulario verificado en el portal real (10/dic): importe + "número de su ticket (o número de orden)".
+# El ticket de sucursales franquiciadas (p. ej. Pharma Plus) trae varios números: No. de Pedido, No. de Entrega,
+# No. de Orden y "Folio para facturación". Falta confirmar cuál acepta el portal.
 nombre: pegaso
 estado: borrador
 variables:
@@ -9,4 +12,7 @@ pasos:
       "placeholder=Indique el importe del ticket": "{ticket.total|monto2}"
       "placeholder=Indique el número de su ticket": "{ticket.folio}"
   - clic: "texto=Obtener Factura"
-  - pendiente: "faltan los pasos después de buscar el ticket"
+  - esperar: 4
+  # Verificado 10/dic: con un folio que no existe el portal muestra "Datos no encontrados con parámetros: ..."
+  - error_si_texto: ["Datos no encontrados[^|]*"]
+  - pendiente: "faltan los pasos después de encontrar el ticket (formulario de datos fiscales): completar con un folio de facturación legible"
