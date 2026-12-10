@@ -1,7 +1,18 @@
 # Pegaso Tecnología — Farmacia San Pablo. Sin CAPTCHA.
-# Primer formulario verificado en el portal real (10/dic): importe + "número de su ticket (o número de orden)".
-# El ticket de sucursales franquiciadas (p. ej. Pharma Plus) trae varios números: No. de Pedido, No. de Entrega,
-# No. de Orden y "Folio para facturación". Falta confirmar cuál acepta el portal.
+#
+# Verificado en el portal real el 10/dic con un ticket de Pharma Plus (sucursal franquiciada):
+# - Primer formulario: importe + "número de su ticket (o número de orden)".
+# - Lo que acepta es el "No. de Entrega" de 10 dígitos (= "Folio para facturación"). El "No. de Orden"
+#   de 25 dígitos NO lo encuentra ("Datos no encontrados con parámetros: ...").
+# - Con un ticket válido muestra el formulario "Datos fiscales del cliente" y una tabla de referencia
+#   con el Total (se verifica contra el del ticket).
+# - Campos de ese formulario: #rfcReceptor, #btnBuscarRfc ("Buscar cliente"), #regimenFiscalSelect,
+#   #usoCfdiSelect40, #correoElectronico, #nombreReceptor, #codigoPostal (aparece deshabilitado hasta
+#   "Buscar cliente"). El botón final es <input type=button value="Emitir Factura">.
+# - Plazo: 30 días desde la compra.
+#
+# SIN VERIFICAR (falta correr hasta aquí con un RFC real): qué llena "Buscar cliente" por su cuenta,
+# si el correo es obligatorio y cómo se descargan XML y PDF después de "Emitir Factura".
 nombre: pegaso
 estado: borrador
 variables:
@@ -13,6 +24,20 @@ pasos:
       "placeholder=Indique el número de su ticket": "{ticket.folio}"
   - clic: "texto=Obtener Factura"
   - esperar: 4
-  # Verificado 10/dic: con un folio que no existe el portal muestra "Datos no encontrados con parámetros: ..."
   - error_si_texto: ["Datos no encontrados[^|]*"]
-  - pendiente: "faltan los pasos después de encontrar el ticket (formulario de datos fiscales): completar con un folio de facturación legible"
+  - esperar_texto: ["Datos fiscales del cliente"]
+  - verificar_total: true
+  - llenar:
+      "#rfcReceptor": "{perfil.rfc}"
+  - clic: "#btnBuscarRfc"
+  - esperar: 4
+  - error_si_texto: ["El rfc (no|es inv)[^.]*", "RFC[^.]*no (existe|encontrado)[^.]*"]
+  - seleccionar:
+      "#regimenFiscalSelect": "{perfil.regimen}"
+      "#usoCfdiSelect40": "{perfil.uso_cfdi}"
+  - llenar:
+      "#correoElectronico": "{perfil.correo}"
+    si: perfil.correo
+  - pendiente: "verificar qué completa 'Buscar cliente' (nombre y CP) y revisar el formulario antes de Emitir Factura"
+emitir:
+  - pendiente: "falta el flujo de 'Emitir Factura' y la descarga de XML y PDF (borrador: no emite)"
