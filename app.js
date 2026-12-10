@@ -397,7 +397,8 @@ async function pintarHoja() {
           ${fila("uso", t.uso_cfdi)}${fila("nota", d.nota)}
         </dl><div class="total"><span>TOTAL</span><span>${pesos(t.total ?? d.total)}</span></div></div>
         <img class="foto-mini" id="imgTicket" alt="Foto del ticket">
-        ${["subido", "leido", "rechazado", "vencido", "manual"].includes(t.estado) && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
+        ${["subido", "leido", "en_cola", "listo", "requiere_usuario", "rechazado", "manual", "error", "vencido"].includes(t.estado)
+          && !t.tomado_por && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
       </div>
     </section>`;
   const foto = await urlFirmada(t.foto_path);
@@ -584,8 +585,9 @@ document.addEventListener("click", async ev => {
   }
   if ("borrar" in el.dataset && t) {
     if (el.dataset.seguro !== "1") { el.dataset.seguro = "1"; el.textContent = "Toca otra vez para borrar"; return; }
-    const r = await sb.from("tickets").delete().eq("id", t.id);
+    const r = await sb.from("tickets").delete().eq("id", t.id).select("id");
     if (r.error) return toast("No se pudo borrar: " + r.error.message);
+    if (!r.data?.length) return toast("Ahora mismo lo estamos procesando; bórralo en un momento.");
     tickets = tickets.filter(x => x !== t); abierto = null; pintar(); return toast("Ticket borrado");
   }
   if ("salir" in el.dataset) { await sb.auth.signOut(); return; }
