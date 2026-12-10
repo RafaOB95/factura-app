@@ -182,6 +182,39 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
     return pedir
 
 
+def preguntar_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 2.0):
+    """
+    Devuelve la función que el motor llama cuando el portal pide un dato que no tenemos:
+    la app le muestra al usuario la pregunta (texto o la misma lista del portal) y el bot espera su respuesta.
+    Si no responde a tiempo, la pregunta se queda en la app: al contestarla, el ticket vuelve a la cola
+    y la respuesta se usa sin volver a preguntar (ver responder_pregunta en sql/2026-12-10_preguntas.sql).
+    """
+    def preguntar(motivo: str, campos: list[dict], png: bytes | None) -> dict | None:
+        captura = almacen.subir(f"tickets/{t['user_id']}/pregunta/{t['id']}.png", png, "image/png") if png else None
+        pregunta = {"motivo": motivo, "captura": captura,
+                    "campos": [{k: c.get(k) for k in ("sel", "etiqueta", "opciones", "valor")} for c in campos]}
+        conn.execute("""update tickets set pregunta = %s::jsonb, pregunta_pedida = now(), pregunta_respuesta = null,
+                        mensaje = %s where id = %s""",
+                     (json.dumps(pregunta, ensure_ascii=False), motivo, t["id"]))
+        limite = time.time() + espera_max
+        while time.time() < limite:
+            fila = conn.execute("select pregunta_respuesta from tickets where id = %s", (t["id"],)).fetchone()
+            r = fila and fila["pregunta_respuesta"]
+            if r:
+                # Se guarda en el ticket para no volver a preguntar en los reintentos
+                conn.execute("""update tickets set pregunta = null, pregunta_pedida = null, pregunta_respuesta = null,
+                                mensaje = 'seguimos con los datos que nos diste',
+                                datos = jsonb_set(datos, '{respuestas}', coalesce(datos->'respuestas', '{}'::jsonb) || %s::jsonb)
+                                where id = %s""", (json.dumps(r, ensure_ascii=False), t["id"]))
+                t["datos"] = {**t["datos"], "respuestas": {**(t["datos"].get("respuestas") or {}), **r}}
+                return r
+            time.sleep(cada)
+        # Sin respuesta: la pregunta queda visible en la app (pregunta_pedida en null = el bot ya no espera)
+        conn.execute("update tickets set pregunta_pedida = null where id = %s", (t["id"],))
+        return None
+    return preguntar
+
+
 # --------------------------------------------------------------------------- un trabajo
 
 def lector_respaldo_por_defecto(foto: bytes) -> dict:
@@ -268,6 +301,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
         aprendida = (c or {}).get("receta_json")
         pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
+        preguntar = preguntar_factory(conn, almacen, t)
+        respuestas = t["datos"].get("respuestas") or {}
 
         with tempfile.TemporaryDirectory() as tmp:
             receta, auto = None, False
@@ -292,7 +327,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
                     log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
-                    paciencia=paciencia)
+                    paciencia=paciencia, preguntar=preguntar, respuestas=respuestas)
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
                     emitiendo = True
                 auto = (auto or nonlocal_auto[0]) and res.fase != "emitir"
@@ -314,7 +349,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 res = motor.facturar_probando(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
                                               headless=headless, variables=c["variables"], pedir_captcha=pedir,
                                               permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
-                                              paciencia=paciencia)
+                                              paciencia=paciencia, preguntar=preguntar, respuestas=respuestas)
                 if res.datos.get("folio_usado") and res.datos["folio_usado"] != str(ticket.get("folio")):
                     # El portal reconoció otro número: se guarda para no volver a probar los demás
                     conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
@@ -327,7 +362,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         and res.fase != "emitir" and usar_agente:
                     res, receta_nueva, nombre = agente.facturar_con_agente(
                         cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
-                        pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True))
+                        pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True),
+                        paciencia=paciencia, preguntar=preguntar, respuestas=respuestas)
                     if receta_nueva:
                         c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
 
