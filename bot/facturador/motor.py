@@ -178,6 +178,16 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
     _ejecutar_accion(page, paso, ctx, res, salida)
 
 
+def _js_seguro(page: Page, codigo: str):
+    """Evalúa JS; si la página está a media navegación (postback) cuenta como 'todavía no'."""
+    try:
+        return page.evaluate(codigo)
+    except Exception as e:
+        if "context was destroyed" in str(e) or "navigat" in str(e).lower():
+            return False
+        raise
+
+
 def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path, espera: float = 10) -> None:
     (accion, arg), = paso.items()
     if accion == "clic" and espera != 10:
@@ -245,9 +255,21 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             res.datos[arg["guardar"]] = "" if valor is None else str(valor)
 
     elif accion == "exigir_js":
-        # Condición que debe cumplirse en la página; si no, el portal rechazó algo
-        if not page.evaluate(resolver(arg["codigo"], ctx)):
-            raise PortalError(resolver(arg.get("mensaje", "el portal no aceptó los datos"), ctx))
+        # Condición que debe cumplirse en la página; si no, el portal rechazó algo.
+        # espera: segundos para que se cumpla (portales lentos que precargan datos después del postback)
+        codigo, limite = resolver(arg["codigo"], ctx), time.time() + float(arg.get("espera", 0))
+        while not _js_seguro(page, codigo):
+            if time.time() >= limite:
+                raise PortalError(resolver(arg.get("mensaje", "el portal no aceptó los datos"), ctx))
+            time.sleep(1)
+
+    elif accion == "esperar_js":
+        # Espera hasta que la condición sea verdadera (p. ej. que cargue el siguiente formulario)
+        codigo, limite = resolver(arg["codigo"], ctx), time.time() + float(arg.get("segundos", 60))
+        while not _js_seguro(page, codigo):
+            if time.time() >= limite:
+                raise PortalError(resolver(arg.get("mensaje", "el portal no terminó de cargar"), ctx))
+            time.sleep(1)
 
     elif accion == "esperar":
         time.sleep(float(arg))

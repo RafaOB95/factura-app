@@ -26,20 +26,25 @@ pasos:
       "#txtNumTicket": "{ticket.folio_largo|sin_espacios}"
   - captcha_usuario: {imagen: "#imgCaptcha", campo: "#txtCodigo"}
   - clic: "#imgSiguiente_span"
-  - esperar: 5
+  # El portal tarda ~30 s por postback: esperar al formulario de datos del cliente (o a un error)
+  - esperar_js:
+      codigo: "!!document.getElementById('txtCalle') || /Error:|incorrect|ya (fue|ha sido) facturad/i.test(document.body.innerText)"
+      segundos: 90
+      mensaje: "el portal de Chedraui no terminó de cargar después del código"
   - error_si_texto: ["Error:[^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*", "[^.]*c[oó]digo[^.]*incorrect[oa][^.]*"]
   - clic: "#btnClose"
     opcional: true
   # Datos del cliente: vienen precargados si el RFC ya facturó en Chedraui
   - exigir_js:
       codigo: "!!document.getElementById('txtCalle') && document.getElementById('txtCalle').value.trim() !== ''"
-      mensaje: "Chedraui pide domicilio completo para un RFC nuevo: la primera factura se hace a mano"
+      espera: 20     # la precarga del domicilio puede llegar después del formulario
+      mensaje: "Chedraui no precargó el domicilio de este RFC (pasa cuando nunca ha facturado ahí): falta el domicilio fiscal completo"
   - llenar:
       "#txtEmail": "{perfil.correo}"
       "#txtEmail2": "{perfil.correo}"
   - seleccionar: {"#DdlRegimen": "{perfil.regimen}"}
   - clic: "#imgAlta_span"
-  - esperar: 5
+  - esperar_js: {codigo: "!!document.getElementById('ddlTipoVenta')", segundos: 90}
   - seleccionar: {"#ddlTipoVenta": "Otros"}
   - esperar: 4
   - seleccionar: {"#ddlUsoCfdi": "{perfil.uso_cfdi}"}
