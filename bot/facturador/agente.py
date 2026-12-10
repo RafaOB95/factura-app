@@ -348,7 +348,7 @@ class Agente:
     # -- bucle principal
     def correr(self, page, *, fase: str, url_inicial: str | None, res: Resultado) -> tuple[str, str]:
         if fase == "preparar":
-            instruccion = (f"Factura este ticket. Portal impreso en el ticket: {url_inicial or '(no viene; deduce la URL de facturación del comercio)'}.\n"
+            instruccion = (f"Factura este ticket. Portal impreso en el ticket: {url_inicial or '(no viene o no abre; usa ir con la URL de facturación oficial del comercio que conozcas)'}.\n"
                            "Llega hasta justo antes de generar la factura y llama antes_de_emitir.")
         else:
             instruccion = ("El cliente autorizó la factura y ya se hizo clic en el botón para generarla. "
@@ -422,6 +422,32 @@ def mensaje_para_cliente(msg: str, estado: str) -> str:
     return msg[:300]
 
 
+# Portales de facturación de cadenas conocidas, por si la URL del ticket se leyó mal o no viene impresa.
+PORTALES = {
+    "san pablo": "https://www.farmaciasanpablo.com.mx/electronic-billing",
+    "farmacias guadalajara": "https://www.farmaciasguadalajara.com/facturacion",
+    "farmacia del ahorro": "https://www.fahorro.com/facturacion",
+    "soriana": "https://www.soriana.com/facturacion",
+    "home depot": "https://www.homedepot.com.mx/facturacion",
+    "costco": "https://www3.costco.com.mx/facturacion",
+    "7-eleven": "https://www.7-eleven.com.mx/facturacion",
+    "liverpool": "https://facturacion.liverpool.com.mx",
+}
+
+
+def portal_conocido(ticket: dict) -> str | None:
+    nombre = (ticket.get("comercio") or "").lower() + " " + (ticket.get("texto") or "")[:300].lower()
+    return next((u for k, u in PORTALES.items() if k in nombre), None)
+
+
+def url_responde(page, url: str) -> bool:
+    try:
+        r = page.goto(url, wait_until="domcontentloaded", timeout=20_000)
+        return r is None or r.status < 400
+    except Exception:
+        return False
+
+
 def total_cuadra(page, ticket: dict) -> bool:
     """¿El portal muestra el total del ticket? (1047.69, 1,047.69 o 1047,69)"""
     if ticket.get("total") in (None, ""):
@@ -461,6 +487,12 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         page.set_default_timeout(20_000)
         try:
             if not emitir:
+                # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena
+                if url and not url_responde(page, url):
+                    log(f"[agente] {url} no abre; se busca el portal de la cadena")
+                    url = None
+                if not url:
+                    url = portal_conocido(ticket)
                 if url:
                     ag._paso(page, {"ir": url}, res, "preparar")
                 estado, msg = ag.correr(page, fase="preparar", url_inicial=url, res=res)

@@ -121,6 +121,36 @@ def guardar_aprendida(conn, t: dict, c: dict, receta: dict, nombre: str | None) 
     return conn.execute("select * from comercios where clave = %s", (clave,)).fetchone()
 
 
+def total_de_nota(nota) -> float | None:
+    """'Son 321 del total', 'total 1,047.69' → el total que dice el usuario."""
+    if not nota or not re.search(r"total|pagu|fue|son", str(nota), re.I):
+        return None
+    m = re.search(r"\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)", str(nota))
+    return float(m.group(1).replace(",", "")) if m else None
+
+
+def unir_duplicado(conn, t: dict, datos: dict, worker: str) -> str:
+    """El usuario subió otra vez el mismo ticket: su nota pasa al original (que se reintenta) y este se borra."""
+    orig = conn.execute("""select * from tickets where user_id = %s and id <> %s
+                           and rfc_emisor is not distinct from %s and folio is not distinct from %s
+                           and fecha_compra is not distinct from %s::date limit 1""",
+                        (t["user_id"], t["id"], datos.get("rfc_emisor"), datos.get("folio"), datos.get("fecha"))).fetchone()
+    if not orig:
+        return terminar(conn, t, worker, "manual", "este ticket ya lo habías subido")
+    nuevos = {**orig["datos"]}
+    if datos.get("nota"):
+        nuevos["nota"] = datos["nota"]
+        if total_de_nota(datos["nota"]):
+            nuevos["total"] = total_de_nota(datos["nota"])
+    conn.execute("update tickets set datos = %s where id = %s", (json.dumps(nuevos, ensure_ascii=False, default=str), orig["id"]))
+    if orig["estado"] not in ("facturado", "procesando", "por_emitir"):
+        conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                        mensaje = 'reintentando con los datos nuevos' where id = %s""", (orig["id"],))
+    conn.execute("delete from tickets where id = %s", (t["id"],))
+    print(f"[{worker}] ticket {t['id']} era duplicado de {orig['id']}: unido", flush=True)
+    return "duplicado"
+
+
 def hay_que_leer(t: dict) -> bool:
     d = t["datos"] or {}
     # Sin datos, o la app dijo que solo mandó la foto (capturado_por = foto)
@@ -171,12 +201,13 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         if hay_que_leer(t):
             foto = almacen.bajar(t["foto_path"])
             leidos, alertas = lector(foto)
-            if alertas and agente_disponible():
-                # El OCR no alcanzó: Claude lee la foto. Completa solo lo que falta.
+            if agente_disponible():
+                # Claude lee la foto completa: en lo importante (total, fecha, comercio, portal, pago) manda la IA,
+                # que ve el ticket entero; el OCR solo completa lo que la IA no traiga.
                 try:
                     ia = lector_respaldo(foto)
                     for k, v in ia.items():
-                        if leidos.get(k) in (None, "", []):
+                        if k in ("total", "fecha", "comercio", "portal", "forma_pago_sat") or leidos.get(k) in (None, "", []):
                             leidos[k] = v
                     leidos["lector"] = "ocr-v1+ia"
                     print(f"[{worker}] lector de respaldo: {sorted(ia)}", flush=True)
@@ -187,13 +218,20 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 alertas = []
             clave = leidos.pop("comercio_clave", None)
             datos = {**leidos, **{k: v for k, v in (t["datos"] or {}).items() if v not in (None, "")}}
+            total_nota = total_de_nota(datos.get("nota"))
+            if total_nota:
+                datos["total"] = total_nota      # lo que el usuario escribió en la nota manda
             datos.setdefault("lector", "externo")   # marca que la foto ya se leyó
             if clave and not datos.get("comercio"):
                 fila = conn.execute("select nombre from comercios where clave = %s", (clave,)).fetchone()
                 datos["comercio"] = fila["nombre"] if fila else clave
-            conn.execute("""update tickets set datos = %s, alertas = %s,
-                            comercio_clave = coalesce(comercio_clave, %s) where id = %s""",
-                         (json.dumps(datos, ensure_ascii=False, default=str), alertas, clave, t["id"]))
+            try:
+                with conn.transaction():
+                    conn.execute("""update tickets set datos = %s, alertas = %s,
+                                    comercio_clave = coalesce(comercio_clave, %s) where id = %s""",
+                                 (json.dumps(datos, ensure_ascii=False, default=str), alertas, clave, t["id"]))
+            except psycopg.errors.UniqueViolation:
+                return unir_duplicado(conn, t, datos, worker)
             if alertas:
                 return terminar(conn, t, worker, "leido",
                                 "No pudimos leer " + " ni ".join(alertas) + ". Revísalo y confirma.")
@@ -308,7 +346,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
     except Exception as e:  # nunca dejar un ticket tomado
         estado = "manual" if emitiendo else "error"
-        return terminar(conn, t, worker, estado, f"{type(e).__name__}: {e}",
+        print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
+        return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
 
 
