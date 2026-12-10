@@ -186,7 +186,14 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         return
 
     if accion == "ir":
-        page.goto(resolver(arg, ctx), wait_until="domcontentloaded")
+        url = resolver(arg, ctx)
+        carga = ctx.get("_timeout_carga", 60) * 1000
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=carga)
+        except PWTimeout:
+            # portales lentos (p. ej. Chedraui tarda ~35 s): un segundo intento antes de rendirse
+            res.bitacora.append("el portal tardó en cargar; segundo intento")
+            page.goto(url, wait_until="domcontentloaded", timeout=carga)
 
     elif accion == "llenar":
         for sel, val in arg.items():
@@ -409,7 +416,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     nombre = receta.get("nombre", "receta")
     res = Resultado(estado="error", receta=nombre)
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
-           "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d")}
+           "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
+           "_timeout_carga": receta.get("timeout_carga", 60)}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
@@ -420,7 +428,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
         nav = p.chromium.launch(headless=headless)
         contexto = nav.new_context(accept_downloads=True, locale="es-MX")
         page = contexto.new_page()
-        page.set_default_timeout(20_000)
+        page.set_default_timeout(receta.get("timeout", 20) * 1000)
         try:
             for paso in receta["pasos"]:
                 ejecutar_paso(page, paso, ctx, res, salida)
@@ -442,7 +450,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
         except RecetaIncompleta as e:
             res.estado, res.mensaje = "incompleta", str(e)
         except PWTimeout as e:
-            res.estado, res.mensaje = "error", f"el portal tardó demasiado: {e}"
+            res.estado, res.mensaje = "error", ("el portal del comercio está muy lento o caído; "
+                                                f"lo reintentamos solos ({str(e).splitlines()[0][:120]})")
         except Exception as e:   # error del navegador o de un paso js: nunca dejar el resultado sin estado
             res.estado, res.mensaje = "error", f"{type(e).__name__}: {str(e)[:300]}"
         finally:
