@@ -31,6 +31,92 @@ class CaptchaIncorrecto(Exception):
     """El portal dijo que el código de seguridad no coincide: se pide otro (el portal genera una imagen nueva)."""
 
 
+class CaptchaOtra(CaptchaIncorrecto):
+    """El usuario pidió otra imagen y el portal no tiene botón para cambiarla: se vuelve a abrir (no cuenta como fallo)."""
+
+
+PEDIR_OTRA, PEDIR_AUDIO = "\x00otra", "\x00audio"   # lo que devuelve pedir_captcha cuando el usuario toca un botón
+
+# Botón/enlace para cambiar la imagen o para escucharla, cerca del CAPTCHA
+_BUSCAR_CERCA_JS = """([imagen, patron]) => {
+  const re = new RegExp(patron, 'i');
+  let raiz = document.querySelector(imagen);
+  for (let i = 0; raiz && i < 4; i++) raiz = raiz.parentElement;
+  raiz = raiz || document.body;
+  const txt = e => [e.title, e.alt, e.getAttribute('aria-label'), e.innerText, e.id, e.name, e.getAttribute('onclick'),
+                    e.getAttribute('href'), e.getAttribute('src'), e.className].join(' ');
+  const el = [...raiz.querySelectorAll('a,button,input[type=image],input[type=button],img,span,i')]
+    .find(e => (e.offsetWidth || e.offsetHeight) && re.test(txt(e)) && !e.matches(imagen));
+  if (!el) return null;
+  el.setAttribute('data-factura-boton', patron.length);
+  return '[data-factura-boton="' + patron.length + '"]';
+}"""
+_PATRON_OTRA = r"actualiz|recarg|refresh|reload|otra imagen|otro c[oó]digo|cambiar|nuev[oa] (imagen|c[oó]digo)|regenera"
+_PATRON_AUDIO = r"audio|escuch|sonido|\bo[ií]r\b|speaker|bocina|\.mp3|\.wav"
+
+
+def _llamar_pedir(pedir, png, **kw):
+    """Compatibilidad: funciones pedir viejas solo aceptan (png) o (png, aviso)."""
+    try:
+        return pedir(png, **kw)
+    except TypeError:
+        return pedir(png, kw.get("aviso")) if kw.get("aviso") else pedir(png)
+
+
+def _boton_cerca(page: Page, arg: dict, clave: str, patron: str) -> str | None:
+    if arg.get(clave):
+        return arg[clave]
+    try:
+        return page.evaluate(_BUSCAR_CERCA_JS, [arg["imagen"], patron])
+    except Exception:
+        return None
+
+
+def _hay_audio(page: Page, arg: dict) -> bool:
+    try:
+        return bool(page.query_selector("audio")) or bool(_boton_cerca(page, arg, "audio", _PATRON_AUDIO))
+    except Exception:
+        return False
+
+
+def _refrescar_captcha(page: Page, arg: dict) -> bool:
+    """Pide otra imagen al portal: su botón de 'otra imagen' o, si no tiene, recargando la imagen."""
+    sel = _boton_cerca(page, arg, "refrescar", _PATRON_OTRA)
+    try:
+        if sel:
+            localizar(page, sel, timeout=3).click()
+            return True
+        # Muchos portales generan una imagen nueva cada vez que se pide su URL (sin recargar la página)
+        return bool(page.eval_on_selector(arg["imagen"], """img => {
+            if (!img.src || img.src.startsWith('data:')) return false;
+            const u = new URL(img.src, location.href); u.searchParams.set('_r', Date.now()); img.src = u.href; return true; }"""))
+    except Exception:
+        return False
+
+
+def _bajar_audio(page: Page, arg: dict) -> bytes | None:
+    """Baja el audio del CAPTCHA (con la misma sesión del navegador) para que la persona lo escuche en la app."""
+    try:
+        url = page.evaluate("""() => { const a = document.querySelector('audio');
+            return a ? (a.currentSrc || a.src || (a.querySelector('source') || {}).src || null) : null; }""")
+        if not url:
+            sel = _boton_cerca(page, arg, "audio", _PATRON_AUDIO)
+            if not sel:
+                return None
+            href = page.eval_on_selector(sel, "e => e.getAttribute('href') || ''")
+            if href and re.search(r"\.(mp3|wav|ogg)|audio|sonido", href, re.I) and not href.startswith("javascript"):
+                url = page.evaluate("h => new URL(h, location.href).href", href)
+            else:
+                # El botón reproduce el audio con JS: se captura la respuesta de audio que pide al servidor
+                with page.expect_response(lambda r: "audio" in (r.headers.get("content-type") or ""), timeout=10_000) as rr:
+                    localizar(page, sel, timeout=3).click()
+                return rr.value.body() or None
+        r = page.request.get(url)
+        return r.body() if r.ok else None
+    except Exception:
+        return None
+
+
 # "El código de seguridad es incorrecto", "Captcha inválido", "Los caracteres no coinciden con la imagen"...
 CAPTCHA_MALO = re.compile(
     r"(c[oó]digo|captcha|caracteres|texto de la imagen|verificaci[oó]n|seguridad)[^.\n]{0,60}"
@@ -311,7 +397,10 @@ def revisar_confirmacion(texto: str, perfil: dict, ticket: dict) -> tuple[list[s
     t = texto.replace("\u00a0", " ")
     tn = _norm(t)
     rfc = (perfil.get("rfc") or "").upper()
-    if rfc and rfc not in t.upper().replace(" ", "") and rfc not in tn.replace(" ", ""):
+    compacto = re.sub(r"\s+", "", t.upper())
+    # Algunos portales lo piden en dos campos (10 caracteres + homoclave): cuenta si se ven las dos partes
+    partido = len(rfc) >= 12 and rfc[:-3] in compacto and re.search(rf"(^|[^A-Z0-9]){re.escape(rfc[-3:])}($|[^A-Z0-9])", t.upper())
+    if rfc and rfc not in compacto and not partido:
         faltan.append("RFC")
     total = ticket.get("total")
     if total not in (None, ""):
@@ -622,15 +711,38 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
 
     elif accion == "captcha_usuario":
         # CAPTCHA de imagen que resuelve una PERSONA: se le muestra la imagen en la app y escribe el código.
-        # El motor no intenta leerlo. Sin quien responda (o si no responde a tiempo), se detiene.
-        img = localizar(page, arg["imagen"])
-        png = img.screenshot()
-        imagen_path = salida / "captcha.png"
-        imagen_path.write_bytes(png)
-        res.captura = str(imagen_path)
+        # El motor no intenta leerlo. La persona puede pedir otra imagen o escuchar el audio del portal.
+        # Opcionales en la receta: refrescar (botón de otra imagen) y audio (botón o enlace del audio).
         pedir = ctx.get("_pedir_captcha")
+        if not pedir:
+            raise RequiereUsuario("el portal pide un código de seguridad: lo debe escribir el usuario")
         aviso = "el código anterior no coincidió; escribe el de esta imagen nueva" if ctx.get("_captcha_fallos") else None
-        codigo = (pedir(png, aviso) if aviso else pedir(png)) if pedir else None
+        opciones = {"otra": True, "audio": _hay_audio(page, arg)}
+        audio = None
+        codigo = None
+        for _ in range(8):
+            png = localizar(page, arg["imagen"]).screenshot()
+            imagen_path = salida / "captcha.png"
+            imagen_path.write_bytes(png)
+            res.captura = str(imagen_path)
+            r = _llamar_pedir(pedir, png, aviso=aviso, opciones=opciones, audio=audio)
+            if r == PEDIR_OTRA:
+                if not _refrescar_captcha(page, arg):
+                    raise CaptchaOtra("el usuario pidió otra imagen")   # se repite la receta: el portal da otra
+                res.bitacora.append("el usuario pidió otra imagen")
+                aviso, audio = "imagen nueva", None
+                time.sleep(1.5)
+                continue
+            if r == PEDIR_AUDIO:
+                audio = _bajar_audio(page, arg)
+                if not audio:
+                    opciones["audio"] = False
+                    aviso = "este portal no tiene audio disponible; prueba con otra imagen"
+                else:
+                    aviso = "escucha el audio y escribe el código"
+                continue
+            codigo = r
+            break
         if not codigo:
             raise RequiereUsuario("el portal pide un código de seguridad: lo debe escribir el usuario")
         localizar(page, arg["campo"]).fill(codigo.strip())
@@ -759,16 +871,20 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
         page.set_default_timeout(min(receta.get("timeout", 20) * paciencia, 90) * 1000)
         escuchar_dialogos(page, ctx)
         try:
-            for intento in range(3):
+            for vuelta in range(6):
                 try:
                     for paso in receta["pasos"]:
                         ejecutar_paso(page, paso, ctx, res, salida)
                     break
+                except CaptchaOtra:
+                    res.bitacora.append("otra imagen: se vuelve a abrir el portal")
+                    if vuelta == 5:
+                        raise RequiereUsuario("toca «Resolver código» para intentarlo de nuevo") from None
                 except CaptchaIncorrecto as e:
                     # El portal genera otra imagen: se repite desde el inicio y se pide un código nuevo
                     ctx["_captcha_fallos"] = ctx.get("_captcha_fallos", 0) + 1
-                    res.bitacora.append(f"código de seguridad incorrecto ({e}); intento {intento + 2}")
-                    if intento == 2:
+                    res.bitacora.append(f"código de seguridad incorrecto ({e}); van {ctx['_captcha_fallos']}")
+                    if ctx["_captcha_fallos"] >= 3 or vuelta == 5:
                         raise RequiereUsuario("el código de seguridad no coincidió 3 veces: toca «Resolver código» "
                                               "para intentarlo con una imagen nueva") from None
 
