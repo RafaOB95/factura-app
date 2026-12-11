@@ -173,28 +173,50 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
     """
     presente = usuario_presente(t)
 
-    def pedir(png: bytes, aviso: str | None = None) -> str | None:
+    vuelta = [0]
+
+    def pedir(png: bytes, aviso: str | None = None, opciones: dict | None = None,
+              audio: bytes | None = None) -> str | None:
         if not presente:
             # Nadie en la app: no se muestra un código que caducaría sin que nadie lo vea
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             return None
-        ruta = almacen.subir(f"tickets/{t['user_id']}/captcha/{t['id']}.png", png, "image/png")
-        conn.execute("""update tickets set captcha_path = %s, captcha_pedido = now(), captcha_respuesta = null,
-                        mensaje = %s where id = %s""",
-                     (ruta, aviso or "escribe el código que aparece en la imagen", t["id"]))
+        vuelta[0] += 1   # nombre distinto en cada imagen: el teléfono no muestra una vieja de su caché
+        base = f"tickets/{t['user_id']}/captcha/{t['id']}_{vuelta[0]}"
+        ruta = almacen.subir(f"{base}.png", png, "image/png")
+        ruta_audio = None
+        if audio:
+            es_wav = audio[:4] == b"RIFF"
+            ruta_audio = almacen.subir(f"{base}.{'wav' if es_wav else 'mp3'}", audio,
+                                       "audio/wav" if es_wav else "audio/mpeg")
+        conn.execute("""update tickets set captcha_path = %s, captcha_audio_path = %s, captcha_opciones = %s::jsonb,
+                        captcha_pedido = now(), captcha_respuesta = null, captcha_accion = null, mensaje = %s
+                        where id = %s""",
+                     (ruta, ruta_audio, json.dumps(opciones or {}),
+                      aviso or "escribe el código que aparece en la imagen", t["id"]))
         limite = time.time() + espera_max
+        accion = None
         try:
             while time.time() < limite:
-                fila = conn.execute("select captcha_respuesta from tickets where id = %s", (t["id"],)).fetchone()
+                fila = conn.execute("select captcha_respuesta, captcha_accion from tickets where id = %s",
+                                    (t["id"],)).fetchone()
                 if fila and fila["captcha_respuesta"]:
                     conn.execute("update tickets set falta_codigo = false where id = %s", (t["id"],))
                     return fila["captcha_respuesta"]
+                if fila and fila["captcha_accion"] in ("otra", "audio"):
+                    # «Otra imagen» o «Escuchar»: el motor lo hace en el portal y vuelve a preguntar
+                    accion = fila["captcha_accion"]
+                    return motor.PEDIR_OTRA if accion == "otra" else motor.PEDIR_AUDIO
                 time.sleep(cada)
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             return None
         finally:
-            conn.execute("update tickets set captcha_pedido = null, captcha_respuesta = null where id = %s",
-                         (t["id"],))
+            if accion:
+                conn.execute("update tickets set captcha_accion = null, captcha_respuesta = null where id = %s",
+                             (t["id"],))
+            else:
+                conn.execute("""update tickets set captcha_pedido = null, captcha_respuesta = null,
+                                captcha_accion = null, captcha_audio_path = null where id = %s""", (t["id"],))
     return pedir
 
 

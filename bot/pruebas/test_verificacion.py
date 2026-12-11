@@ -44,3 +44,9 @@ def test_cfdi_con_cp_nombre_y_regimen_distintos():
 def test_cp_de_la_tienda_no_bloquea_si_el_del_cliente_aparece():
     t = "Sucursal Centro C.P. 06600\nCliente XAXX010101AB1 Juana Perez Lopez Domicilio fiscal 01430 Régimen 612 Uso CFDI G03 Total 10.00"
     assert motor.revisar_confirmacion(t, PERFIL, {"total": 10})[0] == []
+
+
+def test_rfc_en_dos_campos():
+    t = "R.F.C.\nXAXX010101\nAB1\nJuana Perez Lopez\nTotal 10.00"
+    assert "RFC" not in motor.revisar_confirmacion(t, PERFIL, {"total": 10})[1]
+    assert "RFC" in motor.revisar_confirmacion("XAXX010101 otra cosa Total 10.00", PERFIL, {"total": 10})[1]

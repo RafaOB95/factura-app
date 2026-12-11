@@ -353,16 +353,43 @@ function formPregunta(t) {
       <button class="btn prim full" data-responder>Enviar</button></div>`;
 }
 
+let firmaHoja = "";
+// Lo escrito en la hoja (código, respuestas, correcciones) sobrevive a un redibujado
+function guardarEscrito() {
+  const o = {}; document.querySelectorAll("#capaHoja input, #capaHoja select, #capaHoja textarea")
+    .forEach(i => { if (i.id && i.type !== "file") o[i.id] = i.value; });
+  return { valores: o, foco: document.activeElement?.id || null, scroll: document.querySelector("#capaHoja .hoja")?.scrollTop || 0 };
+}
+function restaurarEscrito(g) {
+  Object.entries(g.valores).forEach(([id, v]) => { const i = $(id); if (i && v !== "" && i.value !== v) i.value = v; });
+  if (g.foco && $(g.foco)) $(g.foco).focus({ preventScroll: true });
+  const h = document.querySelector("#capaHoja .hoja"); if (h) h.scrollTop = g.scroll;
+}
+
 async function pintarHoja() {
   const t = tickets.find(x => x.id === abierto);
-  if (!t) { abierto = null; $("capaHoja").innerHTML = ""; return; }
+  if (!t) { abierto = null; firmaHoja = ""; $("capaHoja").innerHTML = ""; return; }
+  // Con varios trabajadores, otros tickets cambian a cada rato: si ESTE no cambió, no se toca la hoja
+  const firma = JSON.stringify([t.id, t.estado, t.mensaje, t.captcha_pedido, t.captcha_path, t.captcha_audio_path,
+    t.captcha_opciones, t.pregunta, t.falta_codigo, t.datos, t.total, t.uso_cfdi, t.tomado_por, t.vence, t._borrador,
+    facturas.filter(f => f.ticket_id === t.id).map(f => f.id)]);
+  if (firma === firmaHoja && $("capaHoja").innerHTML) return;
+  const mismoTicket = firmaHoja.startsWith(JSON.stringify([t.id]).slice(0, -1));
+  const escrito = mismoTicket ? guardarEscrito() : null;
+  firmaHoja = firma;
   const e = ESTADOS[t.estado], d = t.datos || {};
   const fs = facturas.filter(f => f.ticket_id === t.id);
   const fila = (k, v) => v == null || v === "" ? "" : `<dt>${k}</dt><dd>${esc(v)}</dd>`;
   let accion = "";
   if (t.captcha_pedido) accion = `
     <div class="caja aviso"><p><b>El portal pide un código de seguridad.</b> Ya llenamos todo lo demás; escribe lo que ves en la imagen.</p>
+      ${t.mensaje && /no coincidió|imagen nueva|audio/.test(t.mensaje) ? `<p class="mini"><b>${esc(t.mensaje)}</b></p>` : ""}
       <img class="captcha-img" id="imgCap" alt="Código de seguridad">
+      ${t.captcha_audio_path ? `<audio id="audCap" controls preload="auto" style="width:100%"></audio>` : ""}
+      <div class="dos">
+        <button class="btn full" data-captcha-accion="otra">No se entiende: otra imagen</button>
+        ${t.captcha_opciones?.audio ? `<button class="btn full" data-captcha-accion="audio">🔊 Escuchar el código</button>` : ""}
+      </div>
       <label class="campo" for="hCap">Código<input class="mono" id="hCap" type="text" autocomplete="off" autocapitalize="characters"></label>
       <button class="btn prim full" data-captcha>Enviar código</button></div>`;
   else if (t.pregunta) accion = formPregunta(t);
@@ -407,12 +434,16 @@ async function pintarHoja() {
           && !t.tomado_por && !fs.length ? `<button class="btn peligro full" data-borrar>Borrar ticket</button>` : ""}
       </div>
     </section>`;
+  if (escrito) restaurarEscrito(escrito);
   const foto = await urlFirmada(t.foto_path);
   if (foto && $("imgTicket")) {
     if (/\.pdf$/i.test(t.foto_path || "")) $("imgTicket").outerHTML = `<a class="btn full" href="${foto}" target="_blank" rel="noopener">Ver ticket (PDF)</a>`;
     else $("imgTicket").src = foto;
   }
-  if (t.captcha_pedido) { const c = await urlFirmada(t.captcha_path, { cache: false }); if (c && $("imgCap")) $("imgCap").src = c; }
+  if (t.captcha_pedido) {
+    const c = await urlFirmada(t.captcha_path); if (c && $("imgCap") && $("imgCap").src !== c) $("imgCap").src = c;
+    if (t.captcha_audio_path && $("audCap")) { const a = await urlFirmada(t.captcha_audio_path); if (a) $("audCap").src = a; }
+  }
   if (t.pregunta?.captura && $("imgPreg")) { const c = await urlFirmada(t.pregunta.captura, { cache: false }); if (c) $("imgPreg").src = c; }
 }
 
@@ -560,7 +591,7 @@ document.addEventListener("click", async ev => {
     const id = el.dataset.factura.startsWith("t-") ? el.dataset.factura.slice(2) : facturas.find(x => x.id === el.dataset.factura)?.ticket_id;
     if (id) { abierto = id; return pintarHoja(); }
   }
-  if ("cerrar" in el.dataset) { abierto = null; return pintar(); }
+  if ("cerrar" in el.dataset) { abierto = null; firmaHoja = ""; return pintar(); }
   if ("otra" in el.dataset) { const g = leerFormTicket(); foto = null; pintar(); return restaurarFormTicket(g); }
   if (el.dataset.bajar !== undefined) {
     ev.preventDefault(); if (!el.dataset.bajar) return toast("Ese archivo no está disponible.");
@@ -572,6 +603,13 @@ document.addEventListener("click", async ev => {
     const r = await sb.rpc("autorizar_emision", { p_id: t.id });
     if (r.error) { el.disabled = false; return toast("No se pudo: " + r.error.message); }
     Object.assign(t, r.data); pintar(); return toast("Facturando…");
+  }
+  if (el.dataset.captchaAccion && t) {
+    el.disabled = true;
+    const r = await sb.rpc("cambiar_captcha", { p_id: t.id, p_accion: el.dataset.captchaAccion });
+    if (r.error || !r.data) { el.disabled = false; return toast(r.error ? "No se pudo: " + r.error.message : "Ese código ya expiró."); }
+    if ($("hCap")) $("hCap").value = "";
+    return toast(el.dataset.captchaAccion === "otra" ? "Pidiendo otra imagen al portal…" : "Trayendo el audio del portal…");
   }
   if ("captcha" in el.dataset && t) {
     const c = $("hCap").value.trim(); if (!c) return toast("Escribe el código que ves en la imagen.");
