@@ -27,6 +27,50 @@ class PortalError(Exception):
     """El portal rechazó algo (ticket no encontrado, datos inválidos...)."""
 
 
+class CaptchaIncorrecto(Exception):
+    """El portal dijo que el código de seguridad no coincide: se pide otro (el portal genera una imagen nueva)."""
+
+
+# "El código de seguridad es incorrecto", "Captcha inválido", "Los caracteres no coinciden con la imagen"...
+CAPTCHA_MALO = re.compile(
+    r"(c[oó]digo|captcha|caracteres|texto de la imagen|verificaci[oó]n|seguridad)[^.\n]{0,60}"
+    r"(incorrect|inv[aá]lid|no coincide|err[oó]ne|no es v[aá]lid|no corresponde)"
+    r"|(incorrect|inv[aá]lid|err[oó]ne)[oa]?s?[^.\n]{0,30}(c[oó]digo|captcha)", re.I)
+
+
+def escuchar_dialogos(page: Page, ctx: dict) -> None:
+    """Las ventanas emergentes (alert) del portal se guardan para leerlas: ahí suelen venir los errores.
+    Se cierran como antes (dismiss): nunca se acepta un 'confirm' por accidente."""
+    ctx.setdefault("_dialogos", [])
+    page._dialogos_factura = ctx["_dialogos"]   # texto_pagina también los ve (error_si_texto, etc.)
+
+    def al_dialogo(d):
+        page._dialogos_factura.append(d.message or "")
+        try:
+            d.dismiss()
+        except Exception:
+            pass
+    page.on("dialog", al_dialogo)
+
+
+def revisar_captcha(page: Page, ctx: dict) -> None:
+    """Después de enviar un código: si el portal (página o ventana emergente) dice que no coincide, se avisa."""
+    if not ctx.get("_captcha_enviado"):
+        return
+    textos = list(getattr(page, "_dialogos_factura", None) or [])
+    try:
+        textos.append(page.evaluate("() => (document.body && document.body.innerText) || ''"))
+    except Exception:
+        pass
+    for t in textos:
+        m = CAPTCHA_MALO.search(t)
+        if m:
+            ctx["_captcha_enviado"] = False
+            if hasattr(page, "_dialogos_factura"):
+                page._dialogos_factura.clear()
+            raise CaptchaIncorrecto(m.group(0))
+
+
 class DatosNoCoinciden(Exception):
     """Lo que el portal va a facturar no coincide con el cliente o el ticket: no se emite."""
 
@@ -153,7 +197,12 @@ def localizar(page: Page, selector: str, timeout: float = 10):
 
 
 def texto_pagina(page: Page) -> str:
-    return page.inner_text("body")
+    try:
+        t = page.inner_text("body")
+    except Exception:
+        t = ""
+    dialogos = getattr(page, "_dialogos_factura", None)
+    return t + ("\n" + "\n".join(dialogos) if dialogos else "")
 
 
 # --------------------------------------------------------------------------- pasos
@@ -180,6 +229,7 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
             res.bitacora.append(f"omitido (opcional: {e})")
         return
     _ejecutar_accion(page, paso, ctx, res, salida)
+    revisar_captcha(page, ctx)
 
 
 # --------------------------------------------------------------------------- preguntar al usuario
@@ -511,6 +561,7 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         # Espera hasta que la condición sea verdadera (p. ej. que cargue el siguiente formulario)
         codigo, limite = resolver(arg["codigo"], ctx), time.time() + float(arg.get("segundos", 60))
         while not _js_seguro(page, codigo):
+            revisar_captcha(page, ctx)      # código equivocado: no esperar en vano
             if time.time() >= limite:
                 if arg.get("obligatorio") is False:
                     return
@@ -578,10 +629,14 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         imagen_path.write_bytes(png)
         res.captura = str(imagen_path)
         pedir = ctx.get("_pedir_captcha")
-        codigo = pedir(png) if pedir else None
+        aviso = "el código anterior no coincidió; escribe el de esta imagen nueva" if ctx.get("_captcha_fallos") else None
+        codigo = (pedir(png, aviso) if aviso else pedir(png)) if pedir else None
         if not codigo:
             raise RequiereUsuario("el portal pide un código de seguridad: lo debe escribir el usuario")
         localizar(page, arg["campo"]).fill(codigo.strip())
+        ctx["_captcha_enviado"] = True
+        if hasattr(page, "_dialogos_factura"):
+            page._dialogos_factura.clear()
 
     elif accion == "pendiente":
         raise RecetaIncompleta(arg)
@@ -702,9 +757,20 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
         contexto = nav.new_context(accept_downloads=True, locale="es-MX")
         page = contexto.new_page()
         page.set_default_timeout(min(receta.get("timeout", 20) * paciencia, 90) * 1000)
+        escuchar_dialogos(page, ctx)
         try:
-            for paso in receta["pasos"]:
-                ejecutar_paso(page, paso, ctx, res, salida)
+            for intento in range(3):
+                try:
+                    for paso in receta["pasos"]:
+                        ejecutar_paso(page, paso, ctx, res, salida)
+                    break
+                except CaptchaIncorrecto as e:
+                    # El portal genera otra imagen: se repite desde el inicio y se pide un código nuevo
+                    ctx["_captcha_fallos"] = ctx.get("_captcha_fallos", 0) + 1
+                    res.bitacora.append(f"código de seguridad incorrecto ({e}); intento {intento + 2}")
+                    if intento == 2:
+                        raise RequiereUsuario("el código de seguridad no coincidió 3 veces: toca «Resolver código» "
+                                              "para intentarlo con una imagen nueva") from None
 
             if not emitir:
                 res.estado = "simulado"
