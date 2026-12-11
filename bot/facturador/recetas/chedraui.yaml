@@ -28,7 +28,7 @@ pasos:
   - clic: "#imgSiguiente_span"
   # El portal tarda ~30 s por postback: esperar al formulario de datos del cliente (o a un error)
   - esperar_js:
-      codigo: "!!document.getElementById('txtCalle') || /Error:|incorrect|ya (fue|ha sido) facturad/i.test(document.body.innerText)"
+      codigo: "!!document.getElementById('txtCalle') || /Error:|incorrect|ya (fue|ha sido) facturad/i.test((document.body && document.body.innerText) || '')"
       segundos: 90
       mensaje: "el portal de Chedraui no terminó de cargar después del código"
   - error_si_texto: ["Error:[^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*", "[^.]*c[oó]digo[^.]*incorrect[oa][^.]*"]

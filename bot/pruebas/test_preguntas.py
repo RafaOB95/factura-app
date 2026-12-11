@@ -104,3 +104,9 @@ def test_respuesta_se_guarda_en_el_perfil_con_texto_de_la_opcion(pagina):
     res = motor.Resultado(estado="error", receta="x")
     motor.ejecutar_paso(pagina, {"completar_vacios": {"ancla": "#txtCalle"}}, ctx, res, Path("/tmp"))
     assert guardado == {"calle": "Reforma 1", "colonia": "Florida"}
+
+
+def test_condicion_js_con_pagina_a_medias_no_truena(pagina):
+    """Mientras el portal recarga, una condición que lee algo inexistente cuenta como 'todavía no'."""
+    assert motor._js_seguro(pagina, "document.getElementById('noexiste').innerText.length > 0") is False
+    assert motor._js_seguro(pagina, "!!document.getElementById('txtCalle')") is True
