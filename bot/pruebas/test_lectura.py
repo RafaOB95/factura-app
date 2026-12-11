@@ -149,3 +149,9 @@ def test_url_lenta_no_se_descarta():
     with pytest.raises(agente.PortalLento):
         agente.url_responde(Lenta(), "https://lento.example.com", espera=1)
     assert agente.url_responde(Rota(), "https://no-existe.example.com", espera=1) is False
+
+
+def test_codigo_js_con_llaves_no_es_un_dato():
+    from facturador import motor
+    assert motor.resolver("(() => { const b = 1; return b })()", {}) == "(() => { const b = 1; return b })()"
+    assert motor.resolver("{ticket.total|monto2}", {"ticket": {"total": 3}}) == "3.00"

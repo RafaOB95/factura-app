@@ -13,9 +13,9 @@
 #
 # Verificado 10/dic: "Buscar cliente" precarga nombre y correo guardados en el portal para ese RFC (pueden ser de
 # otra persona) y deja el código postal vacío. SIN VERIFICAR: la pantalla después de "Emitir Factura" (se busca la
-# confirmación y los botones de XML/PDF de forma genérica).
+# confirmación y los botones de XML/PDF de forma genérica). Emisión real verificada el 10/dic (SJ 3096094432).
 nombre: pegaso
-estado: borrador
+estado: verificada
 rechazo_candidato: "Datos no encontrados"   # si no lo reconoce, el motor prueba otros números del ticket
 variables:
   url: https://emision-sanpablo-portal-auto-prod.pegasotecnologia.mx/
@@ -25,8 +25,16 @@ pasos:
       "placeholder=Indique el importe del ticket": "{ticket.total|monto2}"
       "placeholder=Indique el número de su ticket": "{ticket.folio}"
   - clic: "texto=Obtener Factura"
-  - esperar: 4
+  - esperar_js:
+      codigo: "/Datos fiscales del cliente|Ver\\/Guardar XML|Datos no encontrados/.test((document.body && document.body.innerText) || '')"
+      segundos: 30
   - error_si_texto: ["Datos no encontrados[^|]*"]
+  # Si el ticket ya se facturó, el portal manda a "Consulta de Comprobante": se baja la factura y se valida
+  - si_ya_facturado:
+      texto: "Ver/Guardar XML"
+      descargar:
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "#LinkButton2", modo: enlace}
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#btnFormatoImpresion", modo: enlace}
   - esperar_texto: ["Datos fiscales del cliente"]
   - verificar_total: true
   # El portal (Kendo) solo se entera del RFC con eventos de teclado (data-value-update="keyup"): con fill()
@@ -52,10 +60,12 @@ pasos:
       mensaje: "el portal no aceptó el nombre o el código postal del perfil"
 emitir:
   - clic: "input[value='Emitir Factura']"
+  # Verificado 10/dic: al emitir, el portal lleva a "Consulta de Comprobante" (Serie, Folio, RFC) con los enlaces
+  # "Ver/Guardar XML" (#LinkButton2) y "Visualizar Formato PDF" (#btnFormatoImpresion)
   - esperar_js:
-      # Emitida = el formulario ya no está (sin botón "Emitir Factura") y hay confirmación; o una ventana de error
-      codigo: "(() => { const b = document.querySelector(\"input[value='Emitir Factura']\"); const fuera = !b || !(b.offsetWidth || b.offsetHeight); const t = (document.body && document.body.innerText) || ''; const pop = [...document.querySelectorAll('.swal2-popup')].find(e => e.offsetWidth); return (fuera && /UUID|folio fiscal|timbrad|descarg|xml|pdf/i.test(t)) || (!!pop && /error|no se pudo/i.test(pop.innerText)); })()"
+      codigo: "/Ver\\/Guardar XML/.test((document.body && document.body.innerText) || '')"
       segundos: 90
       mensaje: "el portal no confirmó la factura"
-  - error_si_texto: ["Error\\s*\\n[^|]{0,200}", "[^.\\n]*no (se )?pudo (generar|timbrar)[^.\\n]*"]
-  - descargar_auto: {}
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "#LinkButton2", modo: enlace}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#btnFormatoImpresion", modo: enlace}
