@@ -126,7 +126,7 @@ HERRAMIENTAS = [
      "input_schema": {"type": "object", "properties": {
          "ref": {"type": "string"}, "valor": {"type": "string"}, "teclear": {"type": "boolean"}},
          "required": ["ref", "valor"]}},
-    {"name": "seleccionar", "description": "Elige una opción de un <select>. 'valor' es una plantilla de los DATOS "
+    {"name": "seleccionar", "description": "Elige una opción de un <select> o de un menú desplegable hecho con JS (role=combobox; el motor lo abre y elige la opción). 'valor' es una plantilla de los DATOS "
      "(p. ej. '{perfil.regimen}', '{perfil.uso_cfdi}', '{ticket.forma_pago_sat|forma_pago_texto}') o una constante "
      "(el value o el texto de la opción). El motor acepta la opción cuyo value sea igual o cuyo texto contenga el valor.",
      "input_schema": {"type": "object", "properties": {"ref": {"type": "string"}, "valor": {"type": "string"}},
@@ -361,7 +361,7 @@ class Agente:
     # -- bucle principal
     def correr(self, page, *, fase: str, url_inicial: str | None, res: Resultado) -> tuple[str, str]:
         if fase == "preparar":
-            instruccion = (f"Factura este ticket. Portal impreso en el ticket: {url_inicial or '(no viene o no abre; usa ir con la URL de facturación oficial del comercio que conozcas)'}.\n"
+            instruccion = (self.pista + "\n\n" if getattr(self, "pista", None) else "") + (f"Factura este ticket. Portal impreso en el ticket: {url_inicial or '(no viene o no abre; usa ir con la URL de facturación oficial del comercio que conozcas)'}.\n"
                            "Llega hasta justo antes de generar la factura y llama antes_de_emitir.")
         else:
             instruccion = ("El cliente autorizó la factura y ya se hizo clic en el botón para generarla. "
@@ -495,7 +495,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                         pedir_captcha=None, log=print,
                         autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
                         preguntar=None, respuestas: dict | None = None, guardar_perfil=None,
-                        verificado: bool = False) -> tuple[Resultado, dict | None, str | None]:
+                        verificado: bool = False, pista: str | None = None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -521,6 +521,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         ag.ctx["_preguntar"], ag.ctx["_respuestas"] = preguntar, dict(respuestas or {})
         ag.ctx["_guardar_perfil"] = guardar_perfil
         ag.ctx["_verificado"] = verificado
+        ag.pista = pista   # receta que falló / intentos anteriores: para no repetir lo mismo
         motor.escuchar_dialogos(page, ag.ctx)
         try:
             if not emitir:

@@ -27,6 +27,10 @@ class PortalError(Exception):
     """El portal rechazó algo (ticket no encontrado, datos inválidos...)."""
 
 
+class PortalRechazo(PortalError):
+    """El portal lo dijo con su propio mensaje (error_si_texto): es el ticket, no la receta."""
+
+
 class CaptchaIncorrecto(Exception):
     """El portal dijo que el código de seguridad no coincide: se pide otro (el portal genera una imagen nueva)."""
 
@@ -300,6 +304,7 @@ def texto_pagina(page: Page) -> str:
 
 
 def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path) -> None:
+    res.datos["ultimo_paso"] = {k: v for k, v in paso.items()}
     paso = dict(paso)
     condicion = paso.pop("si", None)   # p. ej. si: perfil.correo → el paso solo corre si hay correo
     opcional = paso.pop("opcional", False)   # p. ej. un aviso que a veces aparece y a veces no
@@ -701,7 +706,7 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         for patron in arg:
             m = re.search(patron, t, re.I)
             if m:
-                raise PortalError(m.group(0))
+                raise PortalRechazo(m.group(0))
 
     elif accion == "verificar_texto":
         esperado = resolver(arg, ctx)
@@ -1052,6 +1057,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
             res.estado, res.mensaje = "no_coincide", str(e)
         except PortalError as e:
             res.estado, res.mensaje = "rechazado", str(e)
+            res.datos["rechazo_portal"] = isinstance(e, PortalRechazo)
         except RecetaIncompleta as e:
             res.estado, res.mensaje = "incompleta", str(e)
         except PWTimeout as e:
@@ -1060,6 +1066,13 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
         except Exception as e:   # error del navegador o de un paso js: nunca dejar el resultado sin estado
             res.estado, res.mensaje = "error", f"{type(e).__name__}: {str(e)[:300]}"
         finally:
+            if res.estado not in ("simulado", "emitido"):
+                # Para diagnosticar desde cualquier lado (se guarda en Supabase): qué decía la página al fallar
+                try:
+                    res.datos["texto_pagina"] = texto_pagina(page)[:3000]
+                    res.datos["url_final"] = page.url
+                except Exception:
+                    pass
             if res.estado not in ("simulado", "emitido") and not (res.estado == "requiere_usuario" and res.captura):
                 cap = salida / f"error_{nombre}_{int(time.time())}.png"
                 try:
