@@ -110,3 +110,13 @@ def test_condicion_js_con_pagina_a_medias_no_truena(pagina):
     """Mientras el portal recarga, una condición que lee algo inexistente cuenta como 'todavía no'."""
     assert motor._js_seguro(pagina, "document.getElementById('noexiste').innerText.length > 0") is False
     assert motor._js_seguro(pagina, "!!document.getElementById('txtCalle')") is True
+
+
+def test_llenar_no_toca_un_campo_que_ya_tiene_el_dato(pagina):
+    pagina.fill("#txtCalle", "Reforma 1")
+    pagina.evaluate("document.getElementById('txtCalle').addEventListener('change', () => window.cambio = true)")
+    res = motor.Resultado(estado="error", receta="x")
+    motor.ejecutar_paso(pagina, {"llenar": {"#txtCalle": "{perfil.calle}"}}, {"perfil": {"calle": "Reforma 1"}}, res, Path("/tmp"))
+    assert not pagina.evaluate("!!window.cambio") and any("ya tenía" in b for b in res.bitacora)
+    motor.ejecutar_paso(pagina, {"llenar": {"#txtCalle": "{perfil.calle}"}}, {"perfil": {"calle": "Otra 2"}}, res, Path("/tmp"))
+    assert pagina.input_value("#txtCalle") == "Otra 2"

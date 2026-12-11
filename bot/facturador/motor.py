@@ -582,6 +582,14 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 preguntar_campos(page, [sel], ctx, res, "El portal pide un dato que no tenemos")
                 continue
             el = localizar(page, sel)
+            try:
+                actual = el.input_value()
+            except Exception:
+                actual = None
+            if actual is not None and actual.strip() == str(valor).strip():
+                # El portal ya tiene exactamente ese dato (p. ej. lo precargó): no se toca
+                res.bitacora.append(f"{sel} ya tenía el valor correcto")
+                continue
             el.fill(valor)
             el.dispatch_event("change")
             el.blur()   # muchos portales cargan opciones al salir del campo (p. ej. régimen tras el RFC)
