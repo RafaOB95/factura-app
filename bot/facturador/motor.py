@@ -157,6 +157,10 @@ def revisar_captcha(page: Page, ctx: dict) -> None:
             raise CaptchaIncorrecto(m.group(0))
 
 
+class YaFacturado(Exception):
+    """El portal ya tiene la factura de este ticket: se bajan sus archivos (y se validan) en vez de emitir otra."""
+
+
 class DatosNoCoinciden(Exception):
     """Lo que el portal va a facturar no coincide con el cliente o el ticket: no se emite."""
 
@@ -218,7 +222,7 @@ REGIMENES = {
 USOS_CFDI = {"G01": "Adquisición de mercancias", "G03": "Gastos en general", "S01": "Sin efectos fiscales",
              "D01": "Honorarios médicos"}
 
-PLANTILLA = re.compile(r"\{([^{}]+)\}")
+PLANTILLA = re.compile(r"\{\s*([A-Za-z_][\w]*(?:\.[\w]+)*(?:\s*\|\s*\w+)*)\s*\}")
 
 
 def resolver(valor: Any, contexto: dict) -> str:
@@ -801,6 +805,14 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 d.value.save_as(destino)
             res.archivos.append(str(destino))
 
+    elif accion == "si_ya_facturado":
+        # {texto: "Ver/Guardar XML", descargar: {...como 'descargar'...}}: si el portal muestra la factura ya hecha
+        # (p. ej. se emitió y algo falló después), se baja y la receta termina como emitida.
+        if re.search(arg["texto"], texto_pagina(page), re.I):
+            _ejecutar_accion(page, {"descargar": arg["descargar"]}, ctx, res, salida)
+            raise YaFacturado("el portal ya tenía la factura de este ticket")
+        return
+
     elif accion == "descargar_auto":
         # Después de emitir, en portales que aún no conocemos bien: busca los botones/enlaces de XML y PDF
         # y prueba descargarlos (enlace, descarga del navegador o ventana nueva). Si no hay, no falla:
@@ -948,6 +960,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
 
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
+        except YaFacturado as e:
+            res.estado, res.mensaje = "emitido", str(e)
         except DatosNoCoinciden as e:
             res.estado, res.mensaje = "no_coincide", str(e)
         except PortalError as e:
