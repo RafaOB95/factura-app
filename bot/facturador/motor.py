@@ -192,6 +192,7 @@ FILTROS = {
     "sin_espacios": lambda v: re.sub(r"\s+", "", str(v)),
     "sin_guiones": lambda v: str(v).replace("-", ""),
     "mayus": lambda v: str(v).upper(),
+    "ruta": lambda v: re.sub(r"^https?://[^/]+/?", "", str(v)).strip("/"),   # https://x.com/a/b/ → a/b
     "monto2": lambda v: f"{float(v):.2f}",
     "entero_si_cabe": lambda v: (str(int(float(v))) if float(v).is_integer() else f"{float(v):.2f}"),
     "fecha_dmy": lambda v: datetime.strptime(str(v), "%Y-%m-%d").strftime("%d/%m/%Y"),
@@ -604,6 +605,10 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 preguntar_campos(page, [sel], ctx, res, "El portal pide un dato que no tenemos")
                 continue
             el = localizar(page, sel)
+            if el.evaluate("e => e.tagName") != "SELECT":
+                # Menú hecho con JS (Material UI, Ant, etc.): role=combobox que abre una lista role=option
+                _seleccionar_menu(page, el, sel, v, ctx, res)
+                continue
             # Algunos portales llenan el combo después de buscar al cliente: se espera a que aparezca la opción
             limite, elegida = time.time() + 15, None
             while True:
@@ -816,10 +821,50 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
     elif accion == "si_ya_facturado":
         # {texto: "Ver/Guardar XML", descargar: {...como 'descargar'...}}: si el portal muestra la factura ya hecha
         # (p. ej. se emitió y algo falló después), se baja y la receta termina como emitida.
-        if re.search(arg["texto"], texto_pagina(page), re.I):
-            _ejecutar_accion(page, {"descargar": arg["descargar"]}, ctx, res, salida)
+        # o {js: "<condición>", descargar_api: {...}} para portales que lo dicen en su API
+        ya = (bool(_js_seguro(page, resolver(arg["js"], ctx))) if arg.get("js")
+              else bool(re.search(arg["texto"], texto_pagina(page), re.I)))
+        if ya:
+            if arg.get("descargar_api"):
+                _ejecutar_accion(page, {"descargar_api": arg["descargar_api"]}, ctx, res, salida)
+            else:
+                _ejecutar_accion(page, {"descargar": arg["descargar"]}, ctx, res, salida)
             raise YaFacturado("el portal ya tenía la factura de este ticket")
         return
+
+    elif accion == "descargar_api":
+        # {url: "...", ruta: "data.order.invoices"}: el portal publica la factura en un JSON; se toma la última
+        # y se bajan las ligas que digan xml/pdf (en la llave o en la URL), con la misma sesión del navegador.
+        r = page.request.get(_url_abs(page, resolver(arg["url"], ctx)))
+        datos = r.json() if r.ok else {}
+        for parte in arg.get("ruta", "").split("."):
+            datos = datos.get(parte) if isinstance(datos, dict) and parte else datos
+        if isinstance(datos, list):
+            datos = datos[-1] if datos else {}
+        ligas = {}
+
+        def recorrer(o, llave=""):
+            if isinstance(o, dict):
+                for k, x in o.items():
+                    recorrer(x, f"{llave}.{k}".lower())
+            elif isinstance(o, list):
+                for x in o:
+                    recorrer(x, llave)
+            elif isinstance(o, str) and o.startswith("http"):
+                for ext in ("xml", "pdf"):
+                    if ext not in ligas and (ext in llave.rsplit(".", 1)[-1] or f".{ext}" in o.lower()):
+                        ligas[ext] = o
+        recorrer(datos)
+        base = resolver(arg.get("nombre", "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}"), ctx)
+        for ext, url in ligas.items():
+            r = page.request.get(url)
+            if r.ok and len(r.body()) > 100:
+                destino = salida / f"{base}.{ext}"
+                destino.write_bytes(r.body())
+                res.archivos.append(str(destino))
+        res.datos["factura_api"] = {k: v for k, v in (datos or {}).items() if isinstance(v, (str, int, float))} \
+            if isinstance(datos, dict) else None
+        res.bitacora.append(f"API del portal: {', '.join(ligas) or 'sin ligas de XML/PDF'}")
 
     elif accion == "descargar_auto":
         # Después de emitir, en portales que aún no conocemos bien: busca los botones/enlaces de XML y PDF
@@ -863,6 +908,39 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         raise RecetaIncompleta(f"acción desconocida en la receta: {accion}")
 
     res.bitacora.append(f"ok {accion}")
+
+
+_OPCIONES_MENU_JS = """() => [...document.querySelectorAll('[role=option]')]
+    .filter(o => o.offsetWidth || o.offsetHeight)
+    .map((o, i) => { o.setAttribute('data-factura-op', i);
+                     return [o.getAttribute('data-value') || o.getAttribute('value') || o.id || String(i), o.innerText.trim()]; })"""
+
+
+def _seleccionar_menu(page: Page, el, sel: str, v: str, ctx: dict, res: Resultado) -> None:
+    """Elige una opción en un menú que no es <select>: lo abre, lee las opciones y hace clic en la correcta."""
+    actual = (el.inner_text() or "").strip()
+    if actual and elegir_opcion([[actual, actual]], v) is not None:
+        res.bitacora.append(f"{sel} ya tenía «{actual[:40]}»")
+        return
+    opciones, limite = [], time.time() + 15
+    while not opciones and time.time() < limite:   # puede tardar en habilitarse (p. ej. hasta validar el RFC)
+        try:
+            el.click(timeout=3000)
+        except Exception:
+            pass
+        time.sleep(0.6)
+        opciones = page.evaluate(_OPCIONES_MENU_JS)
+    elegida = elegir_opcion(opciones, v)
+    if elegida is None:
+        page.keyboard.press("Escape")
+        if opciones and (ctx.get("_preguntar") or (ctx.get("_respuestas") or {}).get(sel)):
+            raise PortalError(f"el portal no ofrece la opción '{v}' en {sel}; ofrece: "
+                              + ", ".join(o[1][:30] for o in opciones[:6]))
+        visibles = ", ".join(o[1][:30] for o in opciones[:6]) or "sin opciones"
+        raise PortalError(f"el portal no ofrece la opción '{v}' en {sel} (ofrece: {visibles})")
+    i = next(i for i, o in enumerate(opciones) if o[0] == elegida)
+    page.locator(f'[data-factura-op="{i}"]').first.click()
+    res.bitacora.append(f"{sel}: «{opciones[i][1][:40]}»")
 
 
 def elegir_opcion(opciones: list, v: str):

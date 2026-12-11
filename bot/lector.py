@@ -99,10 +99,13 @@ def a_monto(s: str) -> float | None:
 
 # ------------------------------------------------------------------ campos generales
 def buscar_rfcs(texto: str) -> list[str]:
-    limpio = re.sub(r"[\s\-\.]", "", texto)
+    # La etiqueta "RFC"/"R.F.C." se vuelve separador para que no se pegue al RFC al quitar espacios
+    limpio = re.sub(r"R\.?\s*F\.?\s*C\.?\s*:?", "|", texto.upper())
+    limpio = re.sub(r"[\s\-\.]", "", limpio)
     # Confusiones típicas del OCR en la parte numérica
     vistos = []
-    for m in re.finditer(r"[A-Z&Ñ]{3,4}[0-9OIL]{6}[A-Z0-9]{3}", limpio):
+    # Sin letra justo antes: "#orden 111226-P-0004" no es el RFC "RDEN111226P00"
+    for m in re.finditer(r"(?<![A-Z&Ñ])[A-Z&Ñ]{3,4}[0-9OIL]{6}[A-Z0-9]{3}", limpio):
         r = m.group()
         letras = 4 if r[3].isalpha() and len(r) >= 13 else 3
         r = r[:letras] + r[letras:letras + 6].replace("O", "0").replace("I", "1").replace("L", "1") + r[letras + 6:]

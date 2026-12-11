@@ -453,7 +453,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if t["intentos"] >= MAX_INTENTOS:
                 # Ya no es lentitud pasajera: lo ve una persona en vez de reintentar para siempre
                 return terminar(conn, t, worker, "manual",
-                                f"después de {t['intentos']} intentos el portal sigue sin responder: "
+                                f"lo intentamos {t['intentos']} veces y no pudimos terminar la factura en el portal; "
                                 f"lo revisamos nosotros. Último error: {res.mensaje}", captura)
             return terminar(conn, t, worker, "error", res.mensaje, captura,
                             reintentar_en=60 * 2 ** min(t["intentos"], 6))

@@ -1,0 +1,58 @@
+# Parrot Software — portal de facturación de muchos restaurantes: facturacion.parrot.rest/<restaurante>/
+# Una receta para todos: el ticket trae la URL del restaurante y el "Código de facturación".
+#
+# Verificado el 11/dic con un ticket de Yummy Bear CDMX (sin emitir):
+# - /billing/<restaurante>/<código> abre directo el formulario (equivale a escribir el código y "siguiente").
+# - API /api/get-order-invoices/<código>: data.order.status (UNINVOICED...), total, invoices[].
+# - RFC (input name=ownerTaxId). Al teclearlo el portal elige el régimen y muestra "Nombre / Razón social"
+#   (ownerFiscalName) y código postal (zipCode) precargados desde el RFC.
+# - Régimen (#fiscalRegimeSelect) y uso de CFDI (#ownerInvoiceUseSelect: G01, G03, S01) son menús de
+#   Material UI (role=combobox / role=option), no <select>.
+# - Correo (ownerEmail), "¿desglose de consumo?" Sí/No, casilla del Aviso de Privacidad, botón "Facturar".
+# - El ticket dice: se factura solo durante el mismo mes de consumo.
+# SIN VERIFICAR: la pantalla después de "Facturar" (se espera a que la API muestre la factura y se bajan
+# sus ligas de XML y PDF).
+nombre: parrot
+estado: borrador
+timeout: 30
+pasos:
+  - ir: "https://facturacion.parrot.rest/billing/{ticket.portal|ruta}/{ticket.folio}"
+  - esperar_js:
+      codigo: "!!document.querySelector('input[name=ownerTaxId]') || /no (se )?encontr|no existe|inv[aá]lid/i.test((document.body && document.body.innerText) || '')"
+      segundos: 40
+      mensaje: "Parrot no abrió el ticket"
+  - error_si_texto: ["[^.\\n]*(no (se )?encontr|no existe|c[oó]digo inv[aá]lid)[^.\\n]*"]
+  - si_ya_facturado:
+      js: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => (j.data.order.invoices || []).length > 0)"
+      descargar_api: {url: "/api/get-order-invoices/{ticket.folio}", ruta: "data.order.invoices"}
+  - exigir_js:
+      codigo: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => Math.abs(j.data.order.remainingAmount - {ticket.total}) < 1)"
+      mensaje: "el total del ticket no coincide con el que tiene Parrot"
+  - verificar_total: true
+  - escribir:
+      "input[name=ownerTaxId]": "{perfil.rfc}"
+  - esperar_js:
+      codigo: "!!document.querySelector('input[name=ownerFiscalName]')"
+      segundos: 20
+      mensaje: "Parrot no aceptó el RFC"
+  - seleccionar:
+      "#fiscalRegimeSelect": "{perfil.regimen}"
+      "#ownerInvoiceUseSelect": "{perfil.uso_cfdi}"
+  # Parrot precarga nombre y CP desde el RFC: solo se cambian si son distintos a los del perfil
+  - llenar:
+      "input[name=ownerFiscalName]": "{perfil.nombre}"
+      "input[name=zipCode]": "{perfil.cp}"
+      "input[name=ownerEmail]": "{perfil.correo}"
+  - js: "(() => { const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === 'No'); if (b) b.click(); return !!b; })()"
+  - js: "(() => { const c = document.querySelector('input[name=hasAcceptedConditions]'); if (c && !c.checked) c.click(); return !!(c && c.checked); })()"
+  - exigir_js:
+      codigo: "(() => { const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === 'Facturar'); return !!b && !b.disabled; })()"
+      espera: 10
+      mensaje: "Parrot no habilitó el botón Facturar: falta algún dato"
+emitir:
+  - js: "[...document.querySelectorAll('button')].find(x => x.innerText.trim() === 'Facturar').click()"
+  - esperar_js:
+      codigo: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => (j.data.order.invoices || []).length > 0)"
+      segundos: 120
+      mensaje: "Parrot no confirmó la factura"
+  - descargar_api: {url: "/api/get-order-invoices/{ticket.folio}", ruta: "data.order.invoices"}
