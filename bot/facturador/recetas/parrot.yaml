@@ -10,10 +10,10 @@
 #   Material UI (role=combobox / role=option), no <select>.
 # - Correo (ownerEmail), "¿desglose de consumo?" Sí/No, casilla del Aviso de Privacidad, botón "Facturar".
 # - El ticket dice: se factura solo durante el mismo mes de consumo.
-# SIN VERIFICAR: la pantalla después de "Confirmar" (se espera a que la API muestre la factura y se bajan
-# sus ligas de XML y PDF).
+# Emisión verificada el 11/dic (folio 862): tras "Confirmar" la API muestra la factura; XML/PDF se bajan desde
+# /invoiced. Las ligas de la API (cdn.parrot.rest) sin firma dan 403.
 nombre: parrot
-estado: borrador
+estado: verificada
 timeout: 30
 pasos:
   - ir: "https://facturacion.parrot.rest/billing/{ticket.portal|ruta}/{ticket.folio}"
@@ -22,9 +22,14 @@ pasos:
       segundos: 40
       mensaje: "Parrot no abrió el ticket"
   - error_si_texto: ["[^.\\n]*(no (se )?encontr|no existe|c[oó]digo inv[aá]lid)[^.\\n]*"]
+  # Ya facturado: Parrot lo muestra en /invoiced ("Ya se ha facturado este recibo") con botones PDF/XML que piden
+  # una liga firmada de CloudFront y la abren en otra ventana (verificado 11/dic, folio 862)
   - si_ya_facturado:
       js: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => (j.data.order.invoices || []).length > 0)"
-      descargar_api: {url: "/api/get-order-invoices/{ticket.folio}", ruta: "data.order.invoices"}
+      ir: "https://facturacion.parrot.rest/billing/{ticket.portal|ruta}/{ticket.folio}/invoiced"
+      descargar:
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "button:text-is('XML')", modo: ventana}
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "button:text-is('PDF')", modo: ventana}
   - exigir_js:
       codigo: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => Math.abs(j.data.order.remainingAmount - {ticket.total}) < 1)"
       mensaje: "el total del ticket no coincide con el que tiene Parrot"
@@ -62,4 +67,8 @@ emitir:
       codigo: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => (j.data.order.invoices || []).length > 0)"
       segundos: 120
       mensaje: "Parrot no confirmó la factura"
-  - descargar_api: {url: "/api/get-order-invoices/{ticket.folio}", ruta: "data.order.invoices"}
+  - ir: "https://facturacion.parrot.rest/billing/{ticket.portal|ruta}/{ticket.folio}/invoiced"
+  - esperar_texto: ["Ya se ha facturado"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "button:text-is('XML')", modo: ventana}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "button:text-is('PDF')", modo: ventana}
