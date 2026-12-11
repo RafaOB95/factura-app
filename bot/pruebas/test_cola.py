@@ -1,0 +1,39 @@
+"""Código a demanda: el bot solo muestra el código si el usuario está en la app."""
+from datetime import datetime, timedelta, timezone
+from backend import worker
+
+AHORA = datetime.now(timezone.utc)
+
+
+def test_recien_subido_cuenta_como_presente():
+    assert worker.usuario_presente({"creado": AHORA - timedelta(minutes=1), "usuario_presente": None})
+
+
+def test_ticket_viejo_sin_resolver_no_esta_presente():
+    assert not worker.usuario_presente({"creado": AHORA - timedelta(hours=2), "usuario_presente": None})
+
+
+def test_tocar_resolver_cuenta_como_presente():
+    assert worker.usuario_presente({"creado": AHORA - timedelta(hours=2), "usuario_presente": AHORA})
+
+
+class _Conn:
+    def __init__(self):
+        self.sql = []
+
+    def execute(self, q, p=None):
+        self.sql.append(q)
+        return self
+
+
+def test_sin_usuario_no_se_sube_el_codigo_y_queda_pendiente():
+    conn = _Conn()
+
+    class Almacen:
+        def subir(self, *a):
+            raise AssertionError("no debía subir la imagen")
+
+    pedir = worker.pedir_captcha_factory(conn, Almacen(), {"id": "x", "user_id": "u",
+                                                            "creado": AHORA - timedelta(hours=1)})
+    assert pedir(b"png") is None
+    assert any("falta_codigo = true" in q for q in conn.sql)
