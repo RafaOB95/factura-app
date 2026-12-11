@@ -50,3 +50,16 @@ def test_rfc_en_dos_campos():
     t = "R.F.C.\nXAXX010101\nAB1\nJuana Perez Lopez\nTotal 10.00"
     assert "RFC" not in motor.revisar_confirmacion(t, PERFIL, {"total": 10})[1]
     assert "RFC" in motor.revisar_confirmacion("XAXX010101 otra cosa Total 10.00", PERFIL, {"total": 10})[1]
+
+
+def test_rfc_capturado_al_inicio_cuenta():
+    class P:
+        def evaluate(self, *a):
+            return "Detalle del ticket Total $48.00 Uso CFDI G03"
+    res = motor.Resultado(estado="error", receta="x")
+    ctx = {"perfil": PERFIL, "ticket": {"total": 48}, "_verificado": False}
+    import pytest
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), ctx, res)
+    ctx["_rfc_capturado"] = True
+    motor.verificar_antes_de_emitir(P(), ctx, res)   # ya no bloquea
