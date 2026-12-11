@@ -173,14 +173,15 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
     """
     presente = usuario_presente(t)
 
-    def pedir(png: bytes) -> str | None:
+    def pedir(png: bytes, aviso: str | None = None) -> str | None:
         if not presente:
             # Nadie en la app: no se muestra un código que caducaría sin que nadie lo vea
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             return None
         ruta = almacen.subir(f"tickets/{t['user_id']}/captcha/{t['id']}.png", png, "image/png")
         conn.execute("""update tickets set captcha_path = %s, captcha_pedido = now(), captcha_respuesta = null,
-                        mensaje = 'escribe el código que aparece en la imagen' where id = %s""", (ruta, t["id"]))
+                        mensaje = %s where id = %s""",
+                     (ruta, aviso or "escribe el código que aparece en la imagen", t["id"]))
         limite = time.time() + espera_max
         try:
             while time.time() < limite:
@@ -414,6 +415,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                 f"falló durante la emisión ({res.estado}): {res.mensaje}. "
                                 "Revisar en el portal si la factura se generó.", captura)
             if res.estado == "requiere_usuario":
+                if "no coincidió 3 veces" in (res.mensaje or ""):
+                    conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
+                    return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
                 fila = conn.execute("select falta_codigo from tickets where id = %s", (t["id"],)).fetchone()
                 if fila and fila["falta_codigo"]:
                     return terminar(conn, t, worker, "requiere_usuario",

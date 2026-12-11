@@ -386,6 +386,14 @@ class Agente:
                 self.log(f"[agente] {u.name} {json.dumps(u.input, ensure_ascii=False)[:160]}")
                 try:
                     texto, fin = self._herramienta(page, u.name, u.input, refs, res, fase)
+                except motor.CaptchaIncorrecto:
+                    self.captcha_fallos = getattr(self, "captcha_fallos", 0) + 1
+                    self.ctx["_captcha_fallos"] = self.captcha_fallos
+                    if self.captcha_fallos >= 3:
+                        return ("requiere_usuario", "el código de seguridad no coincidió 3 veces: toca «Resolver código» "
+                                                    "para intentarlo con una imagen nueva")
+                    texto, fin = ("El portal dijo que el código de seguridad es incorrecto. Si muestra una imagen nueva, "
+                                  "vuelve a usar la herramienta captcha; si regresó al inicio, repite los pasos."), None
                 except (PortalError, RecetaIncompleta, ValueError, PWTimeout) as e:
                     texto, fin = f"Falló: {str(e)[:300]}", None
                 except RequiereUsuario as e:
@@ -513,6 +521,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         ag.ctx["_preguntar"], ag.ctx["_respuestas"] = preguntar, dict(respuestas or {})
         ag.ctx["_guardar_perfil"] = guardar_perfil
         ag.ctx["_verificado"] = verificado
+        motor.escuchar_dialogos(page, ag.ctx)
         try:
             if not emitir:
                 # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena
