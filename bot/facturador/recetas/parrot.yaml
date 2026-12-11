@@ -10,7 +10,7 @@
 #   Material UI (role=combobox / role=option), no <select>.
 # - Correo (ownerEmail), "¿desglose de consumo?" Sí/No, casilla del Aviso de Privacidad, botón "Facturar".
 # - El ticket dice: se factura solo durante el mismo mes de consumo.
-# SIN VERIFICAR: la pantalla después de "Facturar" (se espera a que la API muestre la factura y se bajan
+# SIN VERIFICAR: la pantalla después de "Confirmar" (se espera a que la API muestre la factura y se bajan
 # sus ligas de XML y PDF).
 nombre: parrot
 estado: borrador
@@ -49,8 +49,15 @@ pasos:
       codigo: "(() => { const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === 'Facturar'); return !!b && !b.disabled; })()"
       espera: 10
       mensaje: "Parrot no habilitó el botón Facturar: falta algún dato"
-emitir:
+  # "Facturar" NO emite: abre "Confirmación — Verifica que tus datos sean correctos" (RFC, nombre, uso,
+  # régimen, CP, monto) con "Regresar" / "Confirmar". Verificado el 11/dic. Ahí corre el candado.
   - js: "[...document.querySelectorAll('button')].find(x => x.innerText.trim() === 'Facturar').click()"
+  - esperar_js:
+      codigo: "/Verifica que tus datos sean correctos/.test((document.body && document.body.innerText) || '') && [...document.querySelectorAll('button')].some(x => x.innerText.trim() === 'Confirmar')"
+      segundos: 30
+      mensaje: "Parrot no mostró la pantalla de confirmación"
+emitir:
+  - js: "[...document.querySelectorAll('button')].find(x => x.innerText.trim() === 'Confirmar').click()"
   - esperar_js:
       codigo: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => (j.data.order.invoices || []).length > 0)"
       segundos: 120
