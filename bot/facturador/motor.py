@@ -446,7 +446,9 @@ def verificar_antes_de_emitir(page: Page, ctx: dict, res: Resultado) -> None:
     if problemas:
         raise DatosNoCoinciden("el portal iba a facturar con datos distintos a los tuyos: " + "; ".join(problemas)
                                + ". No emitimos nada.")
-    criticos = [f for f in faltan if f in ("RFC", "total")]
+    # Portal no verificado: el nombre también es crítico (CFDI 4.0 exige el nombre exacto del SAT y hay portales
+    # que precargan el de OTRA persona para el mismo RFC: lo vimos en San Pablo el 10/dic)
+    criticos = [f for f in faltan if f in ("RFC", "total", "nombre")]
     if "RFC" in criticos and ctx.get("_rfc_capturado"):
         # Hay portales que no repiten el RFC en la pantalla final (Chedraui lo pide al inicio en dos campos)
         criticos.remove("RFC")
@@ -798,6 +800,44 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                     el.click()
                 d.value.save_as(destino)
             res.archivos.append(str(destino))
+
+    elif accion == "descargar_auto":
+        # Después de emitir, en portales que aún no conocemos bien: busca los botones/enlaces de XML y PDF
+        # y prueba descargarlos (enlace, descarga del navegador o ventana nueva). Si no hay, no falla:
+        # la factura ya existe y el portal la manda por correo.
+        base = resolver(arg.get("nombre", "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}"), ctx)
+        for ext in ("xml", "pdf"):
+            sel = page.evaluate("""ext => {
+                const re = new RegExp('\\b' + ext + '\\b', 'i');
+                const el = [...document.querySelectorAll('a,button,input[type=button],input[type=image],img,span')]
+                  .find(e => (e.offsetWidth || e.offsetHeight) && re.test([e.innerText, e.value, e.title, e.alt,
+                         e.getAttribute('href'), e.getAttribute('onclick'), e.id, e.className].join(' ')));
+                if (!el) return null;
+                el.setAttribute('data-factura-descarga', ext);
+                return '[data-factura-descarga="' + ext + '"]';
+            }""", ext)
+            if not sel:
+                res.bitacora.append(f"sin botón de {ext.upper()} después de emitir")
+                continue
+            destino = salida / f"{base}.{ext}"
+            el = localizar(page, sel, timeout=3)
+            href = el.get_attribute("href") or ""
+            try:
+                if href and not href.startswith(("javascript", "#")):
+                    r = page.request.get(_url_abs(page, href))
+                    if r.ok:
+                        destino.write_bytes(r.body())
+                else:
+                    try:
+                        with page.expect_download(timeout=20_000) as d:
+                            el.click()
+                        d.value.save_as(destino)
+                    except PWTimeout:
+                        res.bitacora.append(f"el botón de {ext.upper()} no descargó nada")
+                if destino.exists() and destino.stat().st_size > 100:
+                    res.archivos.append(str(destino))
+            except Exception as e:
+                res.bitacora.append(f"no se pudo bajar el {ext.upper()}: {type(e).__name__}")
 
     else:
         raise RecetaIncompleta(f"acción desconocida en la receta: {accion}")

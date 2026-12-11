@@ -55,7 +55,7 @@ def test_rfc_en_dos_campos():
 def test_rfc_capturado_al_inicio_cuenta():
     class P:
         def evaluate(self, *a):
-            return "Detalle del ticket Total $48.00 Uso CFDI G03"
+            return "Detalle del ticket JUANA PEREZ LOPEZ Total $48.00 Uso CFDI G03"
     res = motor.Resultado(estado="error", receta="x")
     ctx = {"perfil": PERFIL, "ticket": {"total": 48}, "_verificado": False}
     import pytest
@@ -63,3 +63,12 @@ def test_rfc_capturado_al_inicio_cuenta():
         motor.verificar_antes_de_emitir(P(), ctx, res)
     ctx["_rfc_capturado"] = True
     motor.verificar_antes_de_emitir(P(), ctx, res)   # ya no bloquea
+
+
+def test_nombre_de_otra_persona_bloquea_en_portal_no_verificado():
+    class P:
+        def evaluate(self, *a):
+            return "RFC XAXX010101AB1 Nombre: OTRA PERSONA DISTINTA C.P. 01430 Total 10.00"
+    import pytest
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), {"perfil": PERFIL, "ticket": {"total": 10}}, motor.Resultado(estado="error", receta="x"))

@@ -11,8 +11,9 @@
 #   "Buscar cliente"). El botón final es <input type=button value="Emitir Factura">.
 # - Plazo: 30 días desde la compra.
 #
-# SIN VERIFICAR desde "Buscar cliente" en adelante (falta correr con un RFC real): qué llena "Buscar cliente" por su cuenta,
-# si el correo es obligatorio y cómo se descargan XML y PDF después de "Emitir Factura".
+# Verificado 10/dic: "Buscar cliente" precarga nombre y correo guardados en el portal para ese RFC (pueden ser de
+# otra persona) y deja el código postal vacío. SIN VERIFICAR: la pantalla después de "Emitir Factura" (se busca la
+# confirmación y los botones de XML/PDF de forma genérica).
 nombre: pegaso
 estado: borrador
 rechazo_candidato: "Datos no encontrados"   # si no lo reconoce, el motor prueba otros números del ticket
@@ -39,8 +40,22 @@ pasos:
   - seleccionar:
       "#regimenFiscalSelect": "{perfil.regimen}"
       "#usoCfdiSelect40": "{perfil.uso_cfdi}"
+  # "Buscar cliente" precarga lo que el portal tenga guardado para ese RFC, y puede ser de OTRA persona
+  # (10/dic: con el RFC de un cliente puso el nombre y el correo de alguien más). Siempre se sobrescribe
+  # con el perfil: nombre exacto del SAT, código postal y correo propios.
   - llenar:
+      "#nombreReceptor": "{perfil.nombre}"
+      "#codigoPostal": "{perfil.cp}"
       "#correoElectronico": "{perfil.correo}"
-    si: perfil.correo
+  - exigir_js:
+      codigo: "document.getElementById('nombreReceptor').value.trim().toUpperCase() === '{perfil.nombre|mayus}' && document.getElementById('codigoPostal').value === '{perfil.cp}'"
+      mensaje: "el portal no aceptó el nombre o el código postal del perfil"
 emitir:
-  - pendiente: "falta el flujo de 'Emitir Factura' y la descarga de XML y PDF (borrador: no emite)"
+  - clic: "input[value='Emitir Factura']"
+  - esperar_js:
+      # Emitida = el formulario ya no está (sin botón "Emitir Factura") y hay confirmación; o una ventana de error
+      codigo: "(() => { const b = document.querySelector(\"input[value='Emitir Factura']\"); const fuera = !b || !(b.offsetWidth || b.offsetHeight); const t = (document.body && document.body.innerText) || ''; const pop = [...document.querySelectorAll('.swal2-popup')].find(e => e.offsetWidth); return (fuera && /UUID|folio fiscal|timbrad|descarg|xml|pdf/i.test(t)) || (!!pop && /error|no se pudo/i.test(pop.innerText)); })()"
+      segundos: 90
+      mensaje: "el portal no confirmó la factura"
+  - error_si_texto: ["Error\\s*\\n[^|]{0,200}", "[^.\\n]*no (se )?pudo (generar|timbrar)[^.\\n]*"]
+  - descargar_auto: {}
