@@ -796,6 +796,20 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 if not r.ok:
                     raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
                 destino.write_bytes(r.body())
+            elif modo == "ventana":
+                # El botón pide una liga firmada (p. ej. CloudFront) y la abre con window.open: se captura la liga
+                page.evaluate("""() => { window.__ligas = []; window.open = (u) => { window.__ligas.push(String(u)); return null; }; }""")
+                el.click()
+                limite, url = time.time() + 20, None
+                while time.time() < limite and not url:
+                    time.sleep(0.5)
+                    url = (page.evaluate("() => window.__ligas || []") or [None])[-1]
+                if not url:
+                    raise PortalError(f"el botón de {nombre} no dio liga de descarga")
+                r = page.request.get(_url_abs(page, url))
+                if not r.ok:
+                    raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
+                destino.write_bytes(r.body())
             elif modo == "popup":
                 # El botón abre una ventana nueva con el archivo (p. ej. enlace firmado de S3)
                 with page.context.expect_page(timeout=30_000) as nueva:
@@ -830,6 +844,9 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         ya = (bool(_js_seguro(page, resolver(arg["js"], ctx))) if arg.get("js")
               else bool(re.search(arg["texto"], texto_pagina(page), re.I)))
         if ya:
+            if arg.get("ir"):
+                _ejecutar_accion(page, {"ir": arg["ir"]}, ctx, res, salida)
+                time.sleep(2)
             if arg.get("descargar_api"):
                 _ejecutar_accion(page, {"descargar_api": arg["descargar_api"]}, ctx, res, salida)
             else:
