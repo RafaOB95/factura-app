@@ -390,11 +390,15 @@ def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultad
 
 
 def _js_seguro(page: Page, codigo: str):
-    """Evalúa JS; si la página está a media navegación (postback) cuenta como 'todavía no'."""
+    """
+    Evalúa una condición JS; si la página está a media recarga (postback: el body todavía no existe,
+    el contexto se destruyó) cuenta como 'todavía no' en vez de tumbar la receta.
+    """
+    envuelto = f"() => {{ try {{ return ({codigo}); }} catch (e) {{ return false; }} }}"
     try:
-        return page.evaluate(codigo)
+        return page.evaluate(envuelto)
     except Exception as e:
-        if "context was destroyed" in str(e) or "navigat" in str(e).lower():
+        if "context was destroyed" in str(e) or "navigat" in str(e).lower() or "Target closed" in str(e):
             return False
         raise
 
