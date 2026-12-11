@@ -488,6 +488,14 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                     "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             if res.estado == "rechazado":
+                if re.search(r"ya (fue|ha sido|se ha) factur", res.mensaje or "", re.I):
+                    # El ticket SÍ está facturado (quizá por un intento anterior): no es un rechazo
+                    conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
+                                 ((c or {}).get("clave"), t["id"], "ya facturado en el portal pero sin XML/PDF en la app: "
+                                  + (res.mensaje or "")))
+                    return terminar(conn, t, worker, "manual",
+                                    "el portal dice que este ticket ya está facturado; estamos recuperando tu XML y PDF",
+                                    captura)
                 return terminar(conn, t, worker, "rechazado", res.mensaje, captura)
             if res.estado == "incompleta":
                 falta_dato = "falta el dato" in res.mensaje

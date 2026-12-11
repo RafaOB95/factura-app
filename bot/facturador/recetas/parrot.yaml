@@ -27,9 +27,10 @@ pasos:
   - si_ya_facturado:
       js: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => (j.data.order.invoices || []).length > 0)"
       ir: "https://facturacion.parrot.rest/billing/{ticket.portal|ruta}/{ticket.folio}/invoiced"
+      esperar_texto: "Facturas anteriores[\\s\\S]*XML"
       descargar:
-        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "button:text-is('XML')", modo: ventana}
-        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "button:text-is('PDF')", modo: ventana}
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "xpath=//button[normalize-space()='XML']", modo: ventana}
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "xpath=//button[normalize-space()='PDF']", modo: ventana}
   - exigir_js:
       codigo: "fetch('/api/get-order-invoices/{ticket.folio}').then(r => r.json()).then(j => Math.abs(j.data.order.remainingAmount - {ticket.total}) < 1)"
       mensaje: "el total del ticket no coincide con el que tiene Parrot"
@@ -68,7 +69,10 @@ emitir:
       segundos: 120
       mensaje: "Parrot no confirmó la factura"
   - ir: "https://facturacion.parrot.rest/billing/{ticket.portal|ruta}/{ticket.folio}/invoiced"
-  - esperar_texto: ["Ya se ha facturado"]
+  - esperar_js:
+      codigo: "[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'XML')"
+      segundos: 30
+      mensaje: "Parrot no mostró los botones de PDF/XML"
   - descargar:
-      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "button:text-is('XML')", modo: ventana}
-      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "button:text-is('PDF')", modo: ventana}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "xpath=//button[normalize-space()='XML']", modo: ventana}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "xpath=//button[normalize-space()='PDF']", modo: ventana}
