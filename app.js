@@ -131,7 +131,8 @@ const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave ===
 
 function itemTicket(t) {
   const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" }
-    : t.pregunta ? { t: "Te preguntamos algo", c: "p-warn p-run" } : ESTADOS[t.estado];
+    : t.pregunta ? { t: "Te preguntamos algo", c: "p-warn p-run" }
+    : t.falta_codigo && t.estado === "requiere_usuario" ? { t: "Falta el código", c: "p-warn" } : ESTADOS[t.estado];
   return `<li><button class="item" data-abrir="${t.id}">
     <span class="com">${esc(nombreComercio(t))}</span>
     <span class="monto">${pesos(t.total ?? t.datos?.total)}</span>
@@ -365,6 +366,11 @@ async function pintarHoja() {
       <label class="campo" for="hCap">Código<input class="mono" id="hCap" type="text" autocomplete="off" autocapitalize="characters"></label>
       <button class="btn prim full" data-captcha>Enviar código</button></div>`;
   else if (t.pregunta) accion = formPregunta(t);
+  else if (t.falta_codigo && t.estado === "requiere_usuario") accion = `
+    <div class="caja aviso"><p><b>El portal pide un código de seguridad.</b></p>
+      <p class="mini">Toca el botón cuando puedas escribirlo: abrimos el portal y en unos segundos te mostramos la imagen. Tendrás unos 3 minutos.</p>
+      <button class="btn prim full" data-resolver>Resolver código</button></div>`;
+  else if (t.falta_codigo && t.estado === "en_cola") accion = `<div class="caja"><p>Abriendo el portal… en unos segundos aparece el código.</p></div>`;
   else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
   else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
@@ -572,6 +578,13 @@ document.addEventListener("click", async ev => {
     const r = await sb.rpc("responder_captcha", { p_id: t.id, p_codigo: c });
     return toast(r.data ? "Código enviado; seguimos en el portal." : "El código ya expiró; te pediremos otro.");
   }
+  if ("resolver" in el.dataset && t) {
+    el.disabled = true;
+    const r = await sb.rpc("resolver_codigo", { p_id: t.id });
+    if (r.error || r.data !== "en_cola") { el.disabled = false; return toast(r.error ? "No se pudo: " + r.error.message : "Este ticket ya no necesita código."); }
+    t.estado = "en_cola"; pintar(); pintarHoja();
+    return toast("Abriendo el portal; no cierres la app.");
+  }
   if ("responder" in el.dataset && t) {
     const resp = {};
     document.querySelectorAll("[data-preg]").forEach(i => resp[i.dataset.preg] = i.value.trim());
@@ -616,6 +629,8 @@ async function alEntrar(session) {
       for (const t of tickets) {
         const a = antes.get(t.id);
         if (t.captcha_pedido && !a?.captcha_pedido) toast(`${nombreComercio(t)}: escribe el código de seguridad`);
+        if (t.falta_codigo && t.estado === "requiere_usuario" && !(a?.falta_codigo && a?.estado === "requiere_usuario"))
+          toast(`${nombreComercio(t)}: falta el código de seguridad; ábrelo y toca «Resolver código»`);
         if (t.pregunta && !a?.pregunta) toast(`${nombreComercio(t)}: el portal pide un dato, ábrelo para responder`);
         if (t.estado === "facturado" && a && a.estado !== "facturado") toast(`Factura lista: ${nombreComercio(t)}`);
       }

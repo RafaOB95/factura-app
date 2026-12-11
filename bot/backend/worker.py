@@ -33,7 +33,7 @@ from .almacen import desde_entorno
 
 RAIZ = Path(__file__).resolve().parents[1]
 RECETAS = RAIZ / "facturador" / "recetas"
-MAX_INTENTOS = 8          # 1+2+4+...+64 min ≈ 4 h de reintentos antes de pasarlo a revisión humana
+MAX_INTENTOS = 5          # tomar_trabajo deja de reintentar errores en 5: antes de eso pasa a revisión humana
 
 
 # --------------------------------------------------------------------------- utilidades de la cola
@@ -158,13 +158,26 @@ def hay_que_leer(t: dict) -> bool:
     return bool(t.get("foto_path")) and "lector" not in d and (not d or d.get("capturado_por") == "foto")
 
 
+def usuario_presente(t: dict, minutos: int = 5) -> bool:
+    """¿El usuario está en la app ahora? Acaba de subir el ticket o tocó «Resolver código»."""
+    from datetime import datetime, timedelta, timezone
+    limite = datetime.now(timezone.utc) - timedelta(minutes=minutos)
+    return any(v and v > limite for v in (t.get("usuario_presente"), t.get("creado")))
+
+
 def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: float = 2.0):
     """
     Devuelve la función que el motor llama cuando un portal muestra un código de seguridad:
     sube la imagen, marca el ticket para que la app se la muestre al usuario y espera su respuesta.
     La resuelve una PERSONA; el bot nunca intenta leerla.
     """
+    presente = usuario_presente(t)
+
     def pedir(png: bytes) -> str | None:
+        if not presente:
+            # Nadie en la app: no se muestra un código que caducaría sin que nadie lo vea
+            conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
+            return None
         ruta = almacen.subir(f"tickets/{t['user_id']}/captcha/{t['id']}.png", png, "image/png")
         conn.execute("""update tickets set captcha_path = %s, captcha_pedido = now(), captcha_respuesta = null,
                         mensaje = 'escribe el código que aparece en la imagen' where id = %s""", (ruta, t["id"]))
@@ -173,8 +186,10 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
             while time.time() < limite:
                 fila = conn.execute("select captcha_respuesta from tickets where id = %s", (t["id"],)).fetchone()
                 if fila and fila["captcha_respuesta"]:
+                    conn.execute("update tickets set falta_codigo = false where id = %s", (t["id"],))
                     return fila["captcha_respuesta"]
                 time.sleep(cada)
+            conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             return None
         finally:
             conn.execute("update tickets set captcha_pedido = null, captcha_respuesta = null where id = %s",
@@ -196,7 +211,7 @@ def preguntar_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float
         conn.execute("""update tickets set pregunta = %s::jsonb, pregunta_pedida = now(), pregunta_respuesta = null,
                         mensaje = %s where id = %s""",
                      (json.dumps(pregunta, ensure_ascii=False), motivo, t["id"]))
-        limite = time.time() + espera_max
+        limite = time.time() + (espera_max if usuario_presente(t) else 0)
         while time.time() < limite:
             fila = conn.execute("select pregunta_respuesta from tickets where id = %s", (t["id"],)).fetchone()
             r = fila and fila["pregunta_respuesta"]
@@ -399,6 +414,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                 f"falló durante la emisión ({res.estado}): {res.mensaje}. "
                                 "Revisar en el portal si la factura se generó.", captura)
             if res.estado == "requiere_usuario":
+                fila = conn.execute("select falta_codigo from tickets where id = %s", (t["id"],)).fetchone()
+                if fila and fila["falta_codigo"]:
+                    return terminar(conn, t, worker, "requiere_usuario",
+                                    "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             if res.estado == "rechazado":
                 return terminar(conn, t, worker, "rechazado", res.mensaje, captura)
@@ -622,12 +641,7 @@ def exportar_local(t: dict, comercio: dict, xml: bytes, pdf: bytes | None) -> li
 
 # --------------------------------------------------------------------------- bucle
 
-def main():
-    a = argparse.ArgumentParser()
-    a.add_argument("--una-vez", action="store_true")
-    a.add_argument("--pausa", type=float, default=5)
-    args = a.parse_args()
-
+def ciclo(pausa: float, una_vez: bool = False) -> None:
     worker = f"{socket.gethostname()}-{os.getpid()}"
     almacen = desde_entorno()
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
@@ -636,10 +650,49 @@ def main():
             if r:
                 print(f"[{worker}] → {r}", flush=True)
                 continue
-            if args.una_vez:
+            if una_vez:
                 break
             conn.execute("select marcar_vencidos()")
-            time.sleep(args.pausa)
+            time.sleep(pausa)
+
+
+def liberar_huerfanos() -> None:
+    """Al arrancar: los tickets que este servidor tenía a medias (reinicio) vuelven a la cola de inmediato.
+    Los que ya estaban autorizados para emitir NO: tomar_trabajo los manda a revisión (pudo emitirse)."""
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
+        conn.execute("select set_config('app.quien', 'sistema:reinicio', false)")
+        n = conn.execute("""update tickets set estado = 'en_cola', tomado_por = null, tomado_hasta = null,
+                                   proximo_intento = now(), captcha_pedido = null, pregunta_pedida = null,
+                                   mensaje = 'retomando después de una actualización'
+                             where estado = 'procesando' and autorizado_en is null and tomado_por like %s""",
+                         (socket.gethostname() + "-%",)).rowcount
+        if n:
+            print(f"[inicio] {n} ticket(s) a medias regresaron a la cola", flush=True)
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("--una-vez", action="store_true")
+    a.add_argument("--pausa", type=float, default=5)
+    a.add_argument("--procesos", type=int, default=int(os.environ.get("FACTURA_WORKERS", "3")),
+                   help="trabajadores en paralelo (cada uno con su navegador); 2 GB de RAM alcanzan para 3")
+    args = a.parse_args()
+
+    if args.una_vez or args.procesos <= 1:
+        return ciclo(args.pausa, args.una_vez)
+
+    import multiprocessing as mp
+    liberar_huerfanos()
+    hijos: list = []
+    while True:
+        # Si un trabajador muere (p. ej. Chromium se cae), se levanta otro; la cola nunca se queda sola
+        hijos = [h for h in hijos if h.is_alive()]
+        while len(hijos) < args.procesos:
+            h = mp.Process(target=ciclo, args=(args.pausa,), daemon=True)
+            h.start()
+            hijos.append(h)
+            print(f"[inicio] trabajador {h.pid} arrancó ({len(hijos)}/{args.procesos})", flush=True)
+        time.sleep(10)
 
 
 if __name__ == "__main__":
