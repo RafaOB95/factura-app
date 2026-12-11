@@ -373,7 +373,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
                     log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
                     paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
-                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
+                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
+                    pista=pista_para_agente(t, None, None) or None)
+                origen = "agente"
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
                     emitiendo = True
                 auto = (auto or nonlocal_auto[0]) and res.fase != "emitir"
@@ -404,22 +406,62 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                               "total": float(res.datos.get("total_usado", ticket.get("total")))}), t["id"]))
                     print(f"[{worker}] el portal reconoció el folio {res.datos['folio_usado']}", flush=True)
 
-                # La receta aprendida ya no sirve (el portal cambió): el agente vuelve a aprenderla
-                if aprendida and res.estado == "incompleta" and (not emitiendo or auto) \
-                        and res.fase != "emitir" and usar_agente:
+                origen = "receta"
+                # Reparación automática: si la receta (aprendida o escrita) falla antes de emitir por algo que NO
+                # es el ticket (el portal cambió, un menú distinto, un paso que ya no existe...), entra el agente
+                # en ese momento con la receta y el error como guía, y termina la factura.
+                falla_de_receta = (res.estado in ("incompleta", "error")
+                                   or (res.estado == "rechazado" and not res.datos.get("rechazo_portal")))
+                if falla_de_receta and res.fase != "emitir" and usar_agente and (not emitiendo or auto) \
+                        and "lento o caído" not in (res.mensaje or ""):
+                    diagnosticar(conn, t, c, res, "receta", receta)
+                    print(f"[{worker}] la receta {receta.get('nombre')} falló ({res.mensaje}); entra el agente", flush=True)
+                    falla = res
+                    nonlocal_auto2 = [False]
+
+                    def autorizar_rep() -> bool:
+                        if not perfil["emitir_sin_confirmar"]:
+                            return False
+                        conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
+                        nonlocal_auto2[0] = True
+                        return True
                     res, receta_nueva, nombre = agente.facturar_con_agente(
                         cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
                         pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True),
+                        autorizar=autorizar_rep if emitiendo else None,
                         paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
-                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
-                    if receta_nueva:
-                        c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
+                        guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
+                        pista=pista_para_agente(t, receta, falla))
+                    origen = "reparacion"
+                    if res.estado in ("simulado", "emitido") and receta_nueva:
+                        if aprendida:
+                            c = guardar_aprendida(conn, t, c, receta_nueva, nombre)
+                        # Receta escrita (puede servir a varios comercios, p. ej. Parrot): no se sobrescribe sola;
+                        # lo aprendido queda como aviso para incorporarlo
+                        conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
+                                     (c.get("clave"), t["id"],
+                                      f"REPARADA por IA: la receta {receta.get('nombre')} falló ({falla.mensaje}) y el "
+                                      f"agente terminó el ticket. Pasos: "
+                                      f"{json.dumps(receta_nueva.get('pasos'), ensure_ascii=False, default=str)[:3000]}"))
+                    if nonlocal_auto2[0]:
+                        auto = True
+                    if res.fase == "emitir":
+                        emitiendo = True
 
 
             captura = None
             if res.captura and Path(res.captura).exists():
                 captura = almacen.subir(f"tickets/{t['user_id']}/{t['id']}_error.png",
                                         Path(res.captura).read_bytes(), "image/png")
+
+            if res.estado not in ("simulado", "emitido", "requiere_usuario"):
+                diagnosticar(conn, t, c, res, origen, receta)
+                if origen in ("agente", "reparacion") and res.fase != "emitir" and registrar_intento_ia(conn, t, res):
+                    conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
+                                 ((c or {}).get("clave"), t["id"], f"el agente falló dos veces igual: {res.mensaje}"))
+                    return terminar(conn, t, worker, "manual",
+                                    "no pudimos terminar la factura en este portal; ya nos llegó el aviso para revisarlo",
+                                    captura)
 
             if res.estado == "simulado":
                 return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
@@ -453,7 +495,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if t["intentos"] >= MAX_INTENTOS:
                 # Ya no es lentitud pasajera: lo ve una persona en vez de reintentar para siempre
                 return terminar(conn, t, worker, "manual",
-                                f"después de {t['intentos']} intentos el portal sigue sin responder: "
+                                f"lo intentamos {t['intentos']} veces y no pudimos terminar la factura en el portal; "
                                 f"lo revisamos nosotros. Último error: {res.mensaje}", captura)
             return terminar(conn, t, worker, "error", res.mensaje, captura,
                             reintentar_en=60 * 2 ** min(t["intentos"], 6))
@@ -463,6 +505,49 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
         return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
+
+
+def diagnosticar(conn, t: dict, c: dict | None, res, origen: str, receta: dict | None = None) -> None:
+    """Deja en Supabase lo necesario para entender una falla sin entrar al servidor."""
+    try:
+        conn.execute("""insert into diagnosticos (ticket_id, comercio_clave, origen, receta, estado, mensaje,
+                                                   ultimo_paso, bitacora, url_final, texto_pagina)
+                        values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)""",
+                     (t["id"], (c or {}).get("clave"), origen, (receta or {}).get("nombre"), res.estado,
+                      (res.mensaje or "")[:1000], json.dumps(res.datos.get("ultimo_paso"), default=str),
+                      json.dumps(res.bitacora[-25:], ensure_ascii=False, default=str),
+                      res.datos.get("url_final"), res.datos.get("texto_pagina")))
+    except Exception as e:
+        print(f"[diagnóstico] no se guardó: {e}", flush=True)
+
+
+def pista_para_agente(t: dict, receta: dict | None, res) -> str:
+    """Contexto para que el agente no repita lo que ya falló."""
+    partes = []
+    if receta and res is not None:
+        partes.append(f"Una receta conocida para este portal ({receta.get('nombre')}) FALLÓ en el paso "
+                      f"{json.dumps(res.datos.get('ultimo_paso'), ensure_ascii=False, default=str)[:300]} con: "
+                      f"{(res.mensaje or '')[:300]}. Úsala como guía de lo que pide el portal, pero resuelve tú ese paso "
+                      f"de otra forma. Pasos de la receta: "
+                      f"{json.dumps(receta.get('pasos', []), ensure_ascii=False, default=str)[:1500]}")
+    previos = (t["datos"].get("intentos_ia") or [])[-3:]
+    if previos:
+        partes.append("Intentos anteriores tuyos que FALLARON con este ticket (no repitas lo mismo; prueba otro camino): "
+                      + " | ".join(f"{i.get('mensaje')} (pasos: {i.get('pasos')})" for i in previos))
+    return "\n".join(partes)
+
+
+def registrar_intento_ia(conn, t: dict, res) -> bool:
+    """Guarda el intento fallido del agente. True si ya falló dos veces igual (no tiene caso seguir)."""
+    previos = t["datos"].get("intentos_ia") or []
+    nuevo = {"mensaje": (res.mensaje or "")[:200],
+             "pasos": "; ".join(str(b)[:60] for b in res.bitacora[-8:])}
+    repetido = bool(previos) and previos[-1].get("mensaje") == nuevo["mensaje"]
+    previos = (previos + [nuevo])[-5:]
+    conn.execute("update tickets set datos = jsonb_set(datos, '{intentos_ia}', %s::jsonb) where id = %s",
+                 (json.dumps(previos, ensure_ascii=False), t["id"]))
+    t["datos"]["intentos_ia"] = previos
+    return repetido
 
 
 def marcar_portal(conn, comercio: dict | None, t: dict, *, ok: bool, mensaje: str | None = None) -> None:
@@ -708,8 +793,10 @@ def main():
         return ciclo(args.pausa, args.una_vez)
 
     import multiprocessing as mp
+    import sys
     liberar_huerfanos()
     hijos: list = []
+    proxima_revision = time.time() + 60
     while True:
         # Si un trabajador muere (p. ej. Chromium se cae), se levanta otro; la cola nunca se queda sola
         hijos = [h for h in hijos if h.is_alive()]
@@ -718,7 +805,52 @@ def main():
             h.start()
             hijos.append(h)
             print(f"[inicio] trabajador {h.pid} arrancó ({len(hijos)}/{args.procesos})", flush=True)
+        if time.time() >= proxima_revision:
+            proxima_revision = time.time() + 300
+            if hay_version_nueva() and sin_trabajo_en_curso():
+                # Se actualiza solo: baja main y se reinicia en el mismo proceso (no depende de la terminal)
+                if actualizar_codigo():
+                    print("[actualización] código nuevo de GitHub: reiniciando", flush=True)
+                    for h in hijos:
+                        h.terminate()
+                    for h in hijos:
+                        h.join(timeout=20)
+                    os.execv(sys.executable, [sys.executable, "-m", "backend.worker", *sys.argv[1:]])
         time.sleep(10)
+
+
+def _git(*args: str) -> str:
+    import subprocess
+    return subprocess.run(["git", "-C", str(RAIZ.parent), *args], capture_output=True, text=True,
+                          timeout=60).stdout.strip()
+
+
+def hay_version_nueva() -> bool:
+    try:
+        _git("fetch", "-q", "origin", "main")
+        local, remoto = _git("rev-parse", "HEAD"), _git("rev-parse", "origin/main")
+        return bool(local and remoto and local != remoto)
+    except Exception as e:
+        print(f"[actualización] no se pudo revisar GitHub: {e}", flush=True)
+        return False
+
+
+def sin_trabajo_en_curso() -> bool:
+    """No se reinicia con un ticket a medias en este servidor (p. ej. esperando un código)."""
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+        n = conn.execute("select count(*) from tickets where estado = 'procesando' and tomado_hasta > now() "
+                         "and tomado_por like %s", (socket.gethostname() + "-%",)).fetchone()[0]
+    return n == 0
+
+
+def actualizar_codigo() -> bool:
+    try:
+        antes = _git("rev-parse", "HEAD")
+        _git("pull", "-q", "--ff-only", "origin", "main")
+        return _git("rev-parse", "HEAD") != antes
+    except Exception as e:
+        print(f"[actualización] falló el pull: {e}", flush=True)
+        return False
 
 
 if __name__ == "__main__":

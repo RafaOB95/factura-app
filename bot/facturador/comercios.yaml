@@ -52,6 +52,11 @@ san_pablo:
   receta: pegaso
   modo: auto
 
+parrot:               # Parrot Software: muchos restaurantes; se reconoce por el dominio del portal
+  dominio: facturacion.parrot.rest
+  receta: parrot
+  modo: auto
+
 costco:
   alias: [costco]
   receta: costco

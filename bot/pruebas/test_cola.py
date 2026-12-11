@@ -37,3 +37,13 @@ def test_sin_usuario_no_se_sube_el_codigo_y_queda_pendiente():
                                                             "creado": AHORA - timedelta(hours=1)})
     assert pedir(b"png") is None
     assert any("falta_codigo = true" in q for q in conn.sql)
+
+
+def test_agente_no_repite_el_mismo_fallo():
+    class R:
+        mensaje, bitacora, datos = "no encontré el botón Facturar", ["ok ir", "ok clic"], {}
+    t = {"id": "x", "datos": {}}
+    conn = _Conn()
+    assert worker.registrar_intento_ia(conn, t, R()) is False      # primer fallo: se vuelve a intentar
+    assert worker.registrar_intento_ia(conn, t, R()) is True       # mismo fallo otra vez: se detiene y avisa
+    assert "no encontré el botón" in worker.pista_para_agente(t, None, None)

@@ -155,3 +155,15 @@ def test_codigo_js_con_llaves_no_es_un_dato():
     from facturador import motor
     assert motor.resolver("(() => { const b = 1; return b })()", {}) == "(() => { const b = 1; return b })()"
     assert motor.resolver("{ticket.total|monto2}", {"ticket": {"total": 3}}) == "3.00"
+
+
+def test_numero_de_orden_no_es_rfc():
+    import lector
+    assert lector.buscar_rfcs("#orden 111226-P-0004".upper()) == []
+    assert lector.buscar_rfcs("RFC OIGR640504F97") == ["OIGR640504F97"]
+    assert lector.buscar_rfcs("R.F.C.: PPL-961114-GZ1") == ["PPL961114GZ1"]
+
+
+def test_filtro_ruta_para_parrot():
+    from facturador import motor
+    assert motor.resolver("{u|ruta}", {"u": "https://facturacion.parrot.rest/yummy-bear-cdmx/"}) == "yummy-bear-cdmx"
