@@ -316,6 +316,9 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
         return
     _ejecutar_accion(page, paso, ctx, res, salida)
     revisar_captcha(page, ctx)
+    if "perfil.rfc" in str(paso):
+        # El RFC lo escribimos nosotros desde el perfil y el portal siguió adelante: cuenta para el candado
+        ctx["_rfc_capturado"] = True
 
 
 # --------------------------------------------------------------------------- preguntar al usuario
@@ -397,7 +400,7 @@ def revisar_confirmacion(texto: str, perfil: dict, ticket: dict) -> tuple[list[s
     t = texto.replace("\u00a0", " ")
     tn = _norm(t)
     rfc = (perfil.get("rfc") or "").upper()
-    compacto = re.sub(r"\s+", "", t.upper())
+    compacto = re.sub(r"[\s\-_.]+", "", t.upper())
     # Algunos portales lo piden en dos campos (10 caracteres + homoclave): cuenta si se ven las dos partes
     partido = len(rfc) >= 12 and rfc[:-3] in compacto and re.search(rf"(^|[^A-Z0-9]){re.escape(rfc[-3:])}($|[^A-Z0-9])", t.upper())
     if rfc and rfc not in compacto and not partido:
@@ -444,6 +447,10 @@ def verificar_antes_de_emitir(page: Page, ctx: dict, res: Resultado) -> None:
         raise DatosNoCoinciden("el portal iba a facturar con datos distintos a los tuyos: " + "; ".join(problemas)
                                + ". No emitimos nada.")
     criticos = [f for f in faltan if f in ("RFC", "total")]
+    if "RFC" in criticos and ctx.get("_rfc_capturado"):
+        # Hay portales que no repiten el RFC en la pantalla final (Chedraui lo pide al inicio en dos campos)
+        criticos.remove("RFC")
+        res.bitacora.append("el RFC no se repite en la pantalla final; se capturó desde el perfil al inicio")
     if criticos and not ctx.get("_verificado"):
         # Portal nuevo o en revisión: sin ver RFC y total no se arriesga una factura
         raise DatosNoCoinciden(f"no pudimos confirmar en el portal: {', '.join(criticos)}. No emitimos nada; lo revisamos.")
