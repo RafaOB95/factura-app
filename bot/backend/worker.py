@@ -840,8 +840,10 @@ def al_arrancar() -> None:
             print(f"[inicio] catálogo: {e}", flush=True)
         atender_pedidos_doctor(conn)
         token = os.environ.get("GITHUB_TOKEN")
+        # Se reintenta una vez POR ARREGLO (un ticket puede necesitar varios: emitir, luego recuperar la descarga)
         for t in conn.execute("""select id, datos->>'doctor_pr' pr from tickets where datos ? 'doctor_pr'
-                                 and not datos ? 'doctor_reintentado' and estado in ('manual', 'rechazado', 'error')""").fetchall():
+                                 and coalesce(datos->>'doctor_reintentado', '') <> datos->>'doctor_pr'
+                                 and estado in ('manual', 'rechazado', 'error')""").fetchall():
             try:
                 numero = t["pr"].rstrip("/").rsplit("/", 1)[-1]
                 r = httpx.get(f"https://api.github.com/repos/{doctor.GITHUB_REPO}/pulls/{numero}",
@@ -850,7 +852,8 @@ def al_arrancar() -> None:
                     conn.execute("select set_config('app.quien', 'sistema:doctor', false)")
                     conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
                                     autorizado_en = null, mensaje = 'reintentando con la corrección',
-                                    datos = datos || '{"doctor_reintentado": true}'::jsonb where id = %s""", (t["id"],))
+                                    datos = datos || jsonb_build_object('doctor_reintentado', %s::text)
+                                    where id = %s""", (t["pr"], t["id"]))
                     print(f"[inicio] ticket {str(t['id'])[:8]}: su corrección ya se mezcló, se reintenta", flush=True)
             except Exception as e:
                 print(f"[inicio] PR del doctor: {e}", flush=True)
