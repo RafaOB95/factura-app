@@ -192,3 +192,24 @@ def test_apilar_partes_de_ticket_largo():
     junta = Image.open(io.BytesIO(lector.apilar([jpg(600, 1500, "white"), jpg(660, 1400, "gray")])))
     assert junta.width == 660 and junta.height > 2800
     assert lector.apilar([b"x"]) == b"x"
+
+
+def test_codigo_de_barras_manda_sobre_el_ocr(tmp_path):
+    """Palacio de Hierro: el OCR perdió el 1 inicial del código de 18 dígitos; el código de barras es exacto."""
+    import pytest
+    zxingcpp = pytest.importorskip("zxingcpp")
+    from PIL import Image
+    import lector
+    codigo = "100847503431112262"
+    import numpy as np
+    img = Image.fromarray(np.array(zxingcpp.write_barcode_to_image(
+        zxingcpp.create_barcode(codigo, zxingcpp.BarcodeFormat.ITF), scale=3)))
+    lienzo = Image.new("L", (img.width + 200, img.height + 400), 255)
+    lienzo.paste(img, (100, 200))
+    ruta = tmp_path / "barras.png"
+    lienzo.save(ruta)
+    assert lector.codigos_de_barras(str(ruta)) == [codigo]
+    d = lector.corregir_con_barras({"codigo_facturacion": "00847503431112262"}, [codigo])
+    assert d["codigo_facturacion"] == codigo and d["corregido_por_barras"]["codigo_facturacion"] == "00847503431112262"
+    # Un número distinto (no es error de lectura) no se toca
+    assert lector.corregir_con_barras({"folio": "12345678"}, [codigo])["folio"] == "12345678"

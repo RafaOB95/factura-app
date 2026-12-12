@@ -527,9 +527,10 @@ async function pintarHoja() {
 }
 
 /* ------------------------------------------------------------------ foto: se reduce antes de subir */
-async function reducir(file, lado = 1800, calidad = 0.82) {
+// Límite por área (~6 MP), no por lado: un ticket largo conserva su ancho y el código de barras se puede leer
+async function reducir(file, area = 6e6, calidad = 0.85) {
   const img = await createImageBitmap(file);
-  const k = Math.min(1, lado / Math.max(img.width, img.height));
+  const k = Math.min(1, Math.sqrt(area / (img.width * img.height)));
   const cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
   cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
   return await new Promise(r => cv.toBlob(r, "image/jpeg", calidad));
