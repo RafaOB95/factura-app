@@ -25,7 +25,7 @@ CATALOGO = {
     "cinemex":         {"rfcs": ["OCI970818KX9"], "alias": ["CINEMEX"]},
     "expo_santa_fe":   {"rfcs": ["EME951016TT4"], "alias": ["EXPO SANTA FE"]},
     "g500":            {"rfcs": [], "alias": ["G500"]},
-    "palacio_de_hierro": {"rfcs": [], "alias": ["PALACIO DE HIERRO", "SOYTOTALMENTEPALACIO", "ELPALACIODEHIERRO"]},
+    "palacio_de_hierro": {"rfcs": ["PHI830429MG6"], "alias": ["PALACIO DE HIERRO", "SOYTOTALMENTEPALACIO", "ELPALACIODEHIERRO"]},
     "oxxo":            {"rfcs": ["CCO8605231N4"], "alias": ["OXXO", "CADENA COMERCIAL OXXO"]},
     "powersphere":     {"rfcs": ["PPR110328A32"], "alias": ["POWER SPHERE", "POWERSPHERE"]},
     "rincon_angeles":  {"rfcs": ["PINO860822U29"], "alias": ["RINCON DE LOS ANGELES", "RINCONDELOSANGELES"]},
@@ -261,8 +261,9 @@ def campos_toks(t, r):
 
 
 def campos_palacio(t, r):
-    # El "Código de Ticket" del portal es el número de 17 dígitos del pie (bajo los datos de la tarjeta)
-    return {"codigo_facturacion": _primero([r"(?<!\d)(\d{17})(?!\d)"], t)}
+    # El "Código de Ticket" del portal es el número de 18 dígitos del pie (bajo los datos de la tarjeta).
+    # Si el OCR pierde un dígito no se adivina: queda vacío y la app se lo pide al usuario.
+    return {"codigo_facturacion": _primero([r"(?<!\d)(\d{18})(?!\d)"], t)}
 
 
 def campos_rincon(t, r):
