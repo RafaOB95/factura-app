@@ -99,3 +99,53 @@ def leer(foto: bytes) -> dict:
     if os.environ.get("ANTHROPIC_API_KEY"):
         return leer_con_api(foto)
     return leer_con_pro(foto)
+
+
+# --------------------------------------------------------------------------- relectura enfocada
+def releer(foto: bytes, campos: dict[str, str], motivo: str, correr=subprocess.run) -> dict[str, str]:
+    """
+    El portal rechazó el ticket ("no encontrado", "debe tener 18 dígitos"...): se vuelve a leer la foto
+    mirando SOLO los números que usa el portal. Devuelve {campo: valor} con lo que se ve impreso (puede ser
+    igual a lo que ya teníamos). Nunca inventa: si un número no se lee completo, lo deja vacío.
+    """
+    if foto[:5] == b"%PDF-":
+        import lector
+        foto = lector.pdf_a_imagen(foto)
+    esquema = {"type": "object", "properties": {k: {"type": "string"} for k in campos}}
+    texto = ("Eres el lector de tickets de una app de facturación en México. El portal del comercio rechazó estos "
+             f"datos con el mensaje: «{motivo[:300]}». Vuelve a leer la foto con mucho cuidado, dígito por dígito, "
+             "SOLO estos campos (entre paréntesis lo que leímos antes, que puede tener un dígito de más, de menos "
+             "o confundido, p. ej. 0/8, 1/7, 5/6; revisa también el número bajo el código de barras):\n"
+             + "\n".join(f"- {k} (antes: {v})" for k, v in campos.items())
+             + "\nDevuelve cada número tal como está impreso, sin espacios. Si no se ve completo, déjalo vacío.")
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        import anthropic
+        modelo = os.environ.get("AGENTE_MODELO", "claude-sonnet-5-5")
+        r = anthropic.Anthropic().messages.create(
+            model=modelo, max_tokens=400,
+            tools=[{"name": "ticket", "description": "Números releídos", "input_schema": esquema}],
+            tool_choice={"type": "tool", "name": "ticket"},
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": base64.b64encode(foto).decode()}},
+                {"type": "text", "text": texto}]}])
+        from . import uso_ia
+        uso_ia.de_usage_api("relectura", modelo, getattr(r, "usage", None))
+        salida = dict(next(b for b in r.content if getattr(b, "type", None) == "tool_use").input)
+    else:
+        from .cliente_pro import _binario
+        modelo = os.environ.get("AGENTE_MODELO_PRO", "sonnet")
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "ticket.jpg"
+            ruta.write_bytes(foto)
+            cmd = [_binario(), "-p", "--output-format", "json", "--json-schema", json.dumps(esquema),
+                   "--model", modelo, "--permission-mode", "dontAsk", "--allowedTools", "Read", "--add-dir", tmp]
+            r = correr(cmd, input=f"{texto}\n\nLa foto está en: {ruta}", capture_output=True, text=True,
+                       timeout=180, cwd=tmp, env={k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"})
+        res = json.loads(r.stdout)
+        from . import uso_ia
+        uso_ia.de_claude_code("relectura", modelo, res)
+        if res.get("is_error"):
+            raise RuntimeError(str(res.get("result"))[:300])
+        salida = res.get("structured_output") or json.loads(res.get("result") or "{}")
+    return {k: re.sub(r"\s+", "", str(v)) for k, v in salida.items() if k in campos and str(v or "").strip()}
