@@ -550,6 +550,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
 
 
+def receta_de(comercio) -> bool:
+    return bool(comercio and (comercio.get("receta") or comercio.get("receta_json")))
+
+
 def llamar_doctor(t: dict, motivo: str) -> None:
     """El bot no pudo solo: abre en ese momento una sesión de Claude Code que investiga y deja un PR."""
     if doctor.llamar(str(t["id"]), motivo):
@@ -631,7 +635,11 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     if c is None:
         if pdf:
             return guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf)
-        # El portal emitió y la manda por correo: no se deja pendiente para el usuario
+        # El portal emitió y la manda por correo: no se deja pendiente para el usuario. Pero la receta no supo
+        # bajar el XML/PDF: entra el doctor para completar la descarga (las siguientes ya llegan a la app)
+        if receta_de(comercio) and not (comercio or {}).get("solo_correo"):
+            llamar_doctor(t, f"se emitió en {(comercio or {}).get('nombre')} pero la receta no bajó el XML ni el PDF: "
+                             "agregar la descarga después de emitir (o recuperar con si_ya_facturado)")
         return terminar(conn, t, worker, "facturado", "factura emitida; te llega por correo")
 
     # Portal de catálogo: el ticket se identifica por sus códigos y el total oficial es el del CFDI.
