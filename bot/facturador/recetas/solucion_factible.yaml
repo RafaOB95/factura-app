@@ -27,6 +27,26 @@ pasos:
       "#txt_importe": "{ticket.total|entero_si_cabe}"
   - clic: "texto=Buscar Referencia"
   - esperar: 3
+  # Si el recibo ya se facturó, el portal dice "Referencia No. X ya ha sido facturada. Descargar de nuevo" (verificado
+  # el 2026-12-12 en Centro Santa Fe). Se va a «Descargar factura» (download.jsp, sin captcha): con referencia, fecha,
+  # importe y RFC muestra #aPdf/#aXml. Los pasos con si_texto solo corren en esa pantalla; la receta termina como ya facturada.
+  - ir: "{base}/{slug}/m/download.jsp"
+    si_texto: "ya ha sido facturad"
+  - llenar:
+      "#txt_ticket": "{ticket.folio|sin_diagonal|sin_espacios}"
+      "#txt_fecha": "{ticket.fecha}"
+      "#txt_importe": "{ticket.total|entero_si_cabe}"
+      "name=rfc": "{perfil.rfc}"
+    si_texto: "Descargar Factura Previamente Generada"
+  - clic: "texto=Buscar"
+    si_texto: "Descargar Factura Previamente Generada"
+  - esperar: 3
+    si_texto: "Descargar Factura Previamente Generada"
+  - si_ya_facturado:
+      texto: "Descarga Directa"
+      descargar:
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#aPdf", modo: clic}
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "#aXml", modo: clic}
   - error_si_texto: ["El ticket \\[[^\\]]*\\] no fue encontrado[^.]*", "ya fue facturad[oa][^.]*", "Ha ocurrido un error[^.]*"]
   - leer: {subtotal: "Subtotal\\s*\\$\\s*([\\d.,]+)", total_portal: "Total\\s*\\$\\s*([\\d.,]+)"}
   - verificar_texto: "{ticket.total|monto2}"
