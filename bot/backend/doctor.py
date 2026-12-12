@@ -64,8 +64,11 @@ Material:
 Reglas:
 - Cambios mínimos y generales (que sirvan a otros comercios con el mismo portal), con un comentario corto en
   español que diga qué verificaste en el portal y cuándo.
-- PREFIERE resolverlo solo con la receta (facturador/recetas/*.yaml y comercios.yaml): esos arreglos se aplican
-  solos. Cambia motor.py u otro código solo si es indispensable; esos los tiene que aprobar el dueño.
+- PREFIERE resolverlo con la receta (facturador/recetas/*.yaml y comercios.yaml). Si hace falta, puedes cambiar
+  el motor u otro código: tu arreglo se aplica SOLO en cuanto pasan las pruebas y afecta a todos los comercios,
+  así que agrega una prueba en pruebas/ que cubra el caso y no relajes el candado antes de emitir
+  (verificar_antes_de_emitir / revisar_confirmacion) salvo para un falso positivo demostrado con su prueba.
+  No toques backend/doctor.py, servidor/ ni sql/ (esos los aprueba el dueño).
 - Si es un comercio nuevo: crea facturador/recetas/<nombre>.yaml con estado: borrador y agrégalo a
   facturador/comercios.yaml (con `dominio:` si se reconoce por la URL del portal).
 - No toques secretos, la base de datos, ni archivos fuera de este repositorio. No hagas commits (lo hago yo).
@@ -193,14 +196,14 @@ def _caso(conn, t: dict, motivo: str) -> dict:
             "variables": (c or {}).get("variables") or {}, "diagnosticos": diags}
 
 
-# Lo que se aplica solo (sin aprobación): recetas y catálogo de comercios. Un error ahí afecta a un portal y el
-# candado antes de emitir + la validación del XML impiden una factura incorrecta. El motor y el resto del código
-# (afectan a todos los comercios) se quedan para que el dueño apruebe.
-AUTOMATICO = ("bot/facturador/recetas/", "bot/facturador/comercios.yaml")
+# Decisión del dueño (12/dic/2026): los arreglos del doctor se aplican solos si pasan las pruebas, también los
+# del motor. Solo quedan para aprobación los archivos que controlan al propio doctor y al servidor (sus permisos,
+# credenciales y despliegue) y la base de datos: el doctor no se cambia sus propias reglas.
+PROTEGIDOS = ("bot/backend/doctor.py", "bot/servidor/", "bot/backend/sql/", ".github/")
 
 
-def solo_recetas(archivos: list[str]) -> bool:
-    return bool(archivos) and all(a.startswith(AUTOMATICO) and (a.endswith(".yaml")) for a in archivos)
+def se_aplica_solo(archivos: list[str]) -> bool:
+    return bool(archivos) and not any(a.startswith(PROTEGIDOS) for a in archivos)
 
 
 def _mezclar(numero: int) -> bool:
@@ -337,7 +340,7 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                                f"Sesión automática del doctor por el ticket `{ticket_id}`.\n\n**Motivo:** {motivo}\n\n"
                                f"{resumen}\n\n---\nAl mezclarlo, el bot se actualiza solo y reintenta el ticket.")
                 estado = "pr" if pr else "sin_pr"
-                if pr and solo_recetas(archivos) and _mezclar(int(pr.rstrip("/").rsplit("/", 1)[-1])):
+                if pr and se_aplica_solo(archivos) and _mezclar(int(pr.rstrip("/").rsplit("/", 1)[-1])):
                     estado = "aplicado"   # el bot se actualiza solo en unos minutos y reintenta el ticket
     except Exception as e:
         estado, resumen = "error", f"{resumen}\n\nError del doctor: {type(e).__name__}: {str(e)[-700:]}"
@@ -358,10 +361,10 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                              (json.dumps({"doctor_pr": pr}), str(sid)))
 
     if estado == "aplicado":
-        avisar("Arreglado solo", resumen[:900] + "\n\nEra un ajuste de receta: ya se aplicó y el ticket se reintenta.",
+        avisar("Arreglado solo", resumen[:900] + "\n\nYa se aplicó y el ticket se reintenta solo.",
                pr, "low")
     elif pr:
-        avisar("Corrección lista para aprobar", resumen[:900] + "\n\nToca cambios en el motor: revísalo y dale Merge.",
+        avisar("Corrección lista para aprobar", resumen[:900] + "\n\nToca la configuración del doctor o del servidor: revísalo y dale Merge.",
                pr, "high")
     else:
         avisar("El doctor no pudo corregirlo", (resumen or estado)[:900], prioridad="default")

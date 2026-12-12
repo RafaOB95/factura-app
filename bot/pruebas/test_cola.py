@@ -51,10 +51,11 @@ def test_agente_no_repite_el_mismo_fallo():
 
 def test_solo_las_recetas_se_aplican_solas():
     from backend import doctor
-    assert doctor.solo_recetas(["bot/facturador/recetas/parrot.yaml", "bot/facturador/comercios.yaml"])
-    assert not doctor.solo_recetas(["bot/facturador/recetas/parrot.yaml", "bot/facturador/motor.py"])
-    assert not doctor.solo_recetas(["bot/facturador/recetas/x.py"])
-    assert not doctor.solo_recetas([])
+    assert doctor.se_aplica_solo(["bot/facturador/recetas/parrot.yaml", "bot/facturador/comercios.yaml"])
+    assert doctor.se_aplica_solo(["bot/facturador/recetas/parrot.yaml", "bot/facturador/motor.py"])
+    assert not doctor.se_aplica_solo(["bot/facturador/motor.py", "bot/backend/doctor.py"])
+    assert not doctor.se_aplica_solo(["bot/servidor/activar-doctor.sh"])
+    assert not doctor.se_aplica_solo([])
 
 
 def test_portal_del_ticket_para_el_doctor():
