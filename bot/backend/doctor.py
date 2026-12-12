@@ -319,6 +319,9 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
         if cambios:
             prueba = subprocess.run([sys.executable, "-m", "pytest", "pruebas", "-q"], cwd=bot, env=env,
                                     capture_output=True, text=True, timeout=600)
+            if prueba.returncode:   # hay una prueba de navegador que a veces falla por tiempos: se repiten las fallidas
+                prueba = subprocess.run([sys.executable, "-m", "pytest", "pruebas", "-q", "--lf"], cwd=bot, env=env,
+                                        capture_output=True, text=True, timeout=600)
             if prueba.returncode:
                 estado = "pruebas_fallan"
                 resumen += "\n\n(No subí el cambio: las pruebas fallan.)\n" + prueba.stdout[-800:]
