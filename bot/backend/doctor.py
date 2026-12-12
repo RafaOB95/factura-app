@@ -103,6 +103,14 @@ def corriendo(conn) -> bool:
 
 # --------------------------------------------------------------------------- sesión
 
+def portal_de(t: dict) -> str:
+    """Identifica el portal con problema: el comercio, o el dominio del portal impreso, o el nombre."""
+    from facturador.agente import _dominio
+    datos = t.get("datos") or {}
+    return (t.get("comercio_clave") or _dominio(datos.get("portal")) or
+            (datos.get("comercio") or "desconocido").strip().lower())[:120]
+
+
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
     if check and r.returncode:
@@ -163,10 +171,22 @@ def atender(ticket_id: str, motivo: str) -> None:
             avisar("Doctor: límite del día", f"No abrí sesión para el ticket {ticket_id[:8]} ({motivo}). "
                    f"Ya van {hoy} hoy.", prioridad="low")
             return
-        ses = conn.execute("""insert into doctor_sesiones (ticket_id, motivo) values (%s, %s)
-                              on conflict (ticket_id) do nothing returning id""", (ticket_id, motivo)).fetchone()
+        # Una sesión por PORTAL con problema: si ya hay una (en curso o de las últimas 6 h) para el mismo
+        # comercio, este ticket se suma a ella y se reintenta cuando su arreglo se aplique
+        portal = portal_de(t)
+        abierta = conn.execute("""select id from doctor_sesiones where portal = %s and
+                                  (estado = 'corriendo' or creado > now() - interval '6 hours')
+                                  order by id desc limit 1""", (portal,)).fetchone()
+        if abierta:
+            conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                         (json.dumps({"doctor_sesion": abierta["id"]}), ticket_id))
+            return
+        ses = conn.execute("""insert into doctor_sesiones (ticket_id, motivo, portal) values (%s, %s, %s)
+                              on conflict (ticket_id) do nothing returning id""", (ticket_id, motivo, portal)).fetchone()
         if not ses:
             return   # este ticket ya tuvo su sesión
+        conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                     (json.dumps({"doctor_sesion": ses["id"]}), ticket_id))
         caso = _caso(conn, t, motivo)
 
     sid = ses["id"]
@@ -227,8 +247,9 @@ def atender(ticket_id: str, motivo: str) -> None:
             conn.execute("update doctor_sesiones set estado = %s, resumen = %s, pr_url = %s, terminado = now() "
                          "where id = %s", (estado, resumen[:4000], pr, sid))
             if pr:
-                conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
-                             (json.dumps({"doctor_pr": pr}), ticket_id))
+                # Todos los tickets que esperaban esta sesión (mismo portal) se reintentan con el arreglo
+                conn.execute("update tickets set datos = datos || %s::jsonb where datos->>'doctor_sesion' = %s",
+                             (json.dumps({"doctor_pr": pr}), str(sid)))
 
     if estado == "aplicado":
         avisar("Arreglado solo", resumen[:900] + "\n\nEra un ajuste de receta: ya se aplicó y el ticket se reintenta.",

@@ -55,3 +55,10 @@ def test_solo_las_recetas_se_aplican_solas():
     assert not doctor.solo_recetas(["bot/facturador/recetas/parrot.yaml", "bot/facturador/motor.py"])
     assert not doctor.solo_recetas(["bot/facturador/recetas/x.py"])
     assert not doctor.solo_recetas([])
+
+
+def test_portal_del_ticket_para_el_doctor():
+    from backend import doctor
+    assert doctor.portal_de({"comercio_clave": "parrot", "datos": {}}) == "parrot"
+    assert doctor.portal_de({"comercio_clave": None, "datos": {"portal": "https://facturacion.x.com/a"}}) == "facturacion.x.com"
+    assert doctor.portal_de({"comercio_clave": None, "datos": {"comercio": "Yummy Bear "}}) == "yummy bear"
