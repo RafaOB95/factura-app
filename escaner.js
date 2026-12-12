@@ -159,12 +159,14 @@
   }
 
   // Recorta y endereza desde la imagen completa (canvas de origen)
-  function enderezar(origen, q, maximo = 2000) {
+  // maximo: lado mayor; area: píxeles totales. Un ticket largo y angosto se limita por área, no por el lado mayor
+  // (con la cámara 4K del iPhone un ticket de 4000 px de alto se reducía a 2400 y perdía el ancho legible)
+  function enderezar(origen, q, maximo = 6000, area = 5e6) {
     q = holgura(q);
     const sw = origen.width, sh = origen.height;
     const ancho = (distancia(q[0], q[1]) + distancia(q[3], q[2])) / 2;
     const alto = (distancia(q[0], q[3]) + distancia(q[1], q[2])) / 2;
-    const k = Math.min(1, maximo / Math.max(ancho, alto));
+    const k = Math.min(1, maximo / Math.max(ancho, alto), Math.sqrt(area / Math.max(1, ancho * alto)));
     const W = Math.max(1, Math.round(ancho * k)), H = Math.max(1, Math.round(alto * k));
     const m = homografia(q, W, H);
     const src = origen.getContext("2d").getImageData(0, 0, sw, sh).data;
@@ -261,7 +263,7 @@
     function cerrar() { terminado = true; stream.getTracks().forEach(t => t.stop()); capa.remove(); }
 
     // Solo se copia del video la zona del ticket (y reducida si basta): en 4K copiar todo el cuadro es lento
-    function capturar(q, maximo = 2400) {
+    function capturar(q, maximo = 6000, area = 5e6) {
       const vw = video.videoWidth, vh = video.videoHeight;
       if (!q) {
         const full = document.createElement("canvas"); full.width = vw; full.height = vh;
@@ -272,12 +274,13 @@
       let quad = holgura(q.map(([x, y]) => [x * s, y * s]), 0.06);
       const x0 = Math.max(0, Math.floor(Math.min(...quad.map(p => p[0])))), y0 = Math.max(0, Math.floor(Math.min(...quad.map(p => p[1]))));
       const x1 = Math.min(vw, Math.ceil(Math.max(...quad.map(p => p[0])))), y1 = Math.min(vh, Math.ceil(Math.max(...quad.map(p => p[1]))));
-      const k = Math.min(1, (maximo * 1.15) / Math.max(x1 - x0, y1 - y0));
+      const k = Math.min(1, (maximo * 1.15) / Math.max(x1 - x0, y1 - y0),
+                         Math.sqrt(area * 1.6 / Math.max(1, (x1 - x0) * (y1 - y0))));
       const zona = document.createElement("canvas");
       zona.width = Math.max(1, Math.round((x1 - x0) * k)); zona.height = Math.max(1, Math.round((y1 - y0) * k));
       zona.getContext("2d").drawImage(video, x0, y0, x1 - x0, y1 - y0, 0, 0, zona.width, zona.height);
       quad = q.map(([x, y]) => [(x * s - x0) * k, (y * s - y0) * k]);
-      return enderezar(zona, quad, maximo);
+      return enderezar(zona, quad, maximo, area);
     }
 
     let tomarParte;
@@ -288,7 +291,8 @@
         if (!canvas) return resolve(null);
         const lista = Array.isArray(canvas) ? canvas : [canvas];
         const blobs = await Promise.all(lista.map(aBlob));
-        resolve({ blob: blobs[0], partes: blobs.length > 1 ? blobs : null, ...extra });
+        resolve({ blob: blobs[0], partes: blobs.length > 1 ? blobs : null,
+                  camara: `${video.videoWidth}x${video.videoHeight}`, ...extra });
       };
       capa.addEventListener("click", ev => {
         const b = ev.target.closest("[data-esc]"); if (!b) return;
@@ -360,7 +364,7 @@
           quietos = mov < (modoPartes ? 0.03 : 0.02) ? quietos + 1 : 0;
           // La nitidez cuesta más: se mide cada 3 cuadros, sobre el ticket a buena resolución
           if (cuadro++ % 3 === 0) {
-            const vista = capturar(d.esquinas, 800);
+            const vista = capturar(d.esquinas, 800, 800 * 800);
             nitidezActual = nitidez(vista);
           }
           if (quietos < 2) aviso = "No te muevas…";
