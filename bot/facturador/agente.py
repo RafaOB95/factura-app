@@ -376,6 +376,8 @@ class Agente:
                 model=self.modelo, max_tokens=1024, tools=HERRAMIENTAS,
                 system=[{"type": "text", "text": SISTEMA, "cache_control": {"type": "ephemeral"}}],
                 messages=mensajes)
+            from . import uso_ia
+            uso_ia.de_usage_api("agente", self.modelo, getattr(r, "usage", None))
             mensajes.append({"role": "assistant", "content": r.content})
             usos = [b for b in r.content if getattr(b, "type", None) == "tool_use"]
             if not usos:

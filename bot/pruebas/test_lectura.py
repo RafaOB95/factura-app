@@ -167,3 +167,16 @@ def test_numero_de_orden_no_es_rfc():
 def test_filtro_ruta_para_parrot():
     from facturador import motor
     assert motor.resolver("{u|ruta}", {"u": "https://facturacion.parrot.rest/yummy-bear-cdmx/"}) == "yummy-bear-cdmx"
+
+
+def test_costo_ia_por_modelo():
+    from facturador import uso_ia
+    assert uso_ia.costo("claude-sonnet-5-5", 1_000_000, 0) == 2.0
+    assert uso_ia.costo("haiku", 0, 1_000_000) == 0.5
+    assert uso_ia.costo("opus", 0, 0, 1_000_000) == 0.2
+    uso_ia.tomar()
+    uso_ia.de_claude_code("lectura", "sonnet", {"usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
+                                                          "output_tokens": 3, "cache_read_input_tokens": 100},
+                                                "total_cost_usd": 0.0123})
+    fila = uso_ia.tomar()[0]
+    assert (fila["entrada"], fila["salida"], fila["cache"], fila["costo"]) == (15, 3, 100, 0.0123)

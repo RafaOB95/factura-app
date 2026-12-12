@@ -214,7 +214,15 @@ def atender(ticket_id: str, motivo: str) -> None:
              "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(python -m pytest:*),Bash(python -m facturador.probar:*)"],
             cwd=bot, env=env, capture_output=True, text=True, timeout=40 * 60)
         try:
-            resumen = json.loads(r.stdout).get("result", "")
+            salida_claude = json.loads(r.stdout)
+            resumen = salida_claude.get("result", "")
+            u = salida_claude.get("usage") or {}
+            with psycopg.connect(db, autocommit=True) as c2:
+                c2.execute("""insert into uso_ia (ticket_id, tipo, modelo, tokens_entrada, tokens_salida, tokens_cache, costo_usd)
+                              values (%s, 'doctor', %s, %s, %s, %s, %s)""",
+                           (ticket_id, MODELO, (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
+                            u.get("output_tokens") or 0, u.get("cache_read_input_tokens") or 0,
+                            salida_claude.get("total_cost_usd")))
         except Exception:
             resumen = (r.stdout or r.stderr)[-1500:]
         shutil.rmtree(bot / ".doctor", ignore_errors=True)

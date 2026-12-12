@@ -76,6 +76,8 @@ class ClienteClaudeCode:
             salida = json.loads(r.stdout)
         except (json.JSONDecodeError, TypeError):
             raise RuntimeError(f"claude -p no respondió JSON: {(r.stdout or r.stderr or '')[:300]}")
+        from . import uso_ia
+        uso_ia.de_claude_code("agente", self.modelo, salida)
         if salida.get("is_error"):
             raise RuntimeError(f"claude -p falló: {str(salida.get('result'))[:300]}")
         self.sesion = salida.get("session_id") or self.sesion

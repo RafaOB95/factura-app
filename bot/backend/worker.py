@@ -39,8 +39,20 @@ MAX_INTENTOS = 5          # tomar_trabajo deja de reintentar errores en 5: antes
 
 # --------------------------------------------------------------------------- utilidades de la cola
 
+def guardar_uso_ia(conn, ticket_id) -> None:
+    from facturador import uso_ia
+    for u in uso_ia.tomar():
+        try:
+            conn.execute("""insert into uso_ia (ticket_id, tipo, modelo, tokens_entrada, tokens_salida, tokens_cache, costo_usd)
+                            values (%s, %s, %s, %s, %s, %s, %s)""",
+                         (ticket_id, u["tipo"], u["modelo"], u["entrada"], u["salida"], u["cache"], u["costo"]))
+        except Exception as e:
+            print(f"[uso_ia] no se guardó: {e}", flush=True)
+
+
 def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None,
              captura: str | None = None, reintentar_en: int | None = None) -> str:
+    guardar_uso_ia(conn, t["id"])
     conn.execute("select terminar_trabajo(%s, %s, %s, %s, %s, %s)",
                  (t["id"], worker, estado, mensaje, captura, reintentar_en))
     return estado
