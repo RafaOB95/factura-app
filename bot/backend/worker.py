@@ -948,7 +948,20 @@ def asegurar_llaves_avisos(conn) -> None:
     if conn.execute("select 1 from app_config where clave = 'vapid_publica'").fetchone():
         return
     try:
-        avisos.asegurar_llaves(conn)
+        try:
+            avisos.asegurar_llaves(conn)
+        except ImportError:
+            # Falta una librería (la actualización no la instaló): se instala aquí, una vez por hora como máximo
+            reciente = conn.execute("""select 1 from app_config where clave = 'pip_intento'
+                                       and valor::timestamptz > now() - interval '1 hour'""").fetchone()
+            if reciente:
+                raise
+            conn.execute("""insert into app_config (clave, valor) values ('pip_intento', now()::text)
+                            on conflict (clave) do update set valor = excluded.valor""")
+            instalar_dependencias()
+            import importlib
+            importlib.invalidate_caches()
+            avisos.asegurar_llaves(conn)
         conn.execute("delete from app_config where clave = 'avisos_error'")
     except Exception as e:
         conn.execute("""insert into app_config (clave, valor) values ('avisos_error', %s)
@@ -1082,16 +1095,26 @@ def sin_trabajo_en_curso() -> bool:
     return n == 0
 
 
+def instalar_dependencias() -> bool:
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(RAIZ / "requirements.txt")],
+                       capture_output=True, text=True, timeout=900)
+    print(f"[dependencias] {'ok' if r.returncode == 0 else r.stderr[-300:]}", flush=True)
+    if r.returncode:
+        raise RuntimeError("pip: " + r.stderr[-300:])
+    return True
+
+
 def actualizar_codigo() -> bool:
     try:
         antes = _git("rev-parse", "HEAD")
         _git("pull", "-q", "--ff-only", "origin", "main")
         despues = _git("rev-parse", "HEAD")
-        if despues != antes and _git("diff", "--name-only", antes, despues, "--", "bot/requirements.txt"):
-            import subprocess
-            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r",
-                                str(RAIZ / "requirements.txt")], capture_output=True, text=True, timeout=900)
-            print(f"[actualización] dependencias: {'ok' if r.returncode == 0 else r.stderr[-300:]}", flush=True)
+        if despues != antes:
+            try:
+                instalar_dependencias()   # rápido si no cambió nada; así nunca falta una librería nueva
+            except Exception as e:
+                print(f"[actualización] {e}", flush=True)
         return despues != antes
     except Exception as e:
         print(f"[actualización] falló el pull: {e}", flush=True)
