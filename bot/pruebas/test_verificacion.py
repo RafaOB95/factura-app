@@ -72,3 +72,21 @@ def test_nombre_de_otra_persona_bloquea_en_portal_no_verificado():
     import pytest
     with pytest.raises(motor.DatosNoCoinciden):
         motor.verificar_antes_de_emitir(P(), {"perfil": PERFIL, "ticket": {"total": 10}}, motor.Resultado(estado="error", receta="x"))
+
+
+def test_cp_de_sucursal_y_aviso_no_bloquean():
+    """Palacio de Hierro (12/dic): la pantalla final muestra el CP de la sucursal y el del aviso de privacidad."""
+    from facturador.motor import revisar_confirmacion
+    texto = ("Sucursal: 1008    Nombre: CENTRO SAP SANTA FE    Código Postal: 01509\n"
+             "Seleccione los productos ... Total: 794.00\n"
+             "El Palacio de Hierro, S.A. de C.V., con domicilio ubicado en: Durango No. 230 Col. Roma, "
+             "Delegación Cuauhtémoc, Ciudad de México, C.P. 06700, realiza el tratamiento")
+    problemas, _ = revisar_confirmacion(texto, {"rfc": "OIGR640504F97", "cp": "01430", "nombre": "X"}, {"total": 794})
+    assert problemas == []
+
+
+def test_cp_del_cliente_distinto_si_bloquea():
+    from facturador.motor import revisar_confirmacion
+    problemas, _ = revisar_confirmacion("Receptor: X  Código Postal: 01509  Total 10.00",
+                                        {"rfc": "R", "cp": "01430"}, {"total": 10})
+    assert problemas and "01509" in problemas[0]

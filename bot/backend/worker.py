@@ -492,7 +492,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if res.estado == "no_coincide":
                 # Candado antes de emitir: no se generó nada. El portal vuelve a revisión y se avisa.
                 marcar_portal(conn, c, t, ok=False, mensaje=res.mensaje)
-                return terminar(conn, t, worker, "manual", res.mensaje, captura)
+                # Puede ser un dato mal leído de la pantalla (p. ej. el CP de la sucursal): que lo revise el doctor
+                llamar_doctor(t, f"el candado detuvo {(c or {}).get('nombre')} antes de emitir: {res.mensaje}")
+                return terminar(conn, t, worker, "manual",
+                                res.mensaje + " Lo estamos revisando; se factura solo en cuanto quede.", captura)
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
             if res.fase == "emitir" or (emitiendo and not auto):

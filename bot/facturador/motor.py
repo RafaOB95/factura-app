@@ -326,9 +326,13 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
         return
     _ejecutar_accion(page, paso, ctx, res, salida)
     revisar_captcha(page, ctx)
-    if "perfil.rfc" in str(paso):
-        # El RFC lo escribimos nosotros desde el perfil y el portal siguió adelante: cuenta para el candado
-        ctx["_rfc_capturado"] = True
+    for campo in ("rfc", "nombre", "cp"):
+        if f"perfil.{campo}" in str(paso):
+            # Lo escribimos (o confirmamos) nosotros desde el perfil y el portal siguió adelante: cuenta para el
+            # candado aunque la pantalla final no lo repita
+            ctx.setdefault("_capturados", set()).add(campo)
+            if campo == "rfc":
+                ctx["_rfc_capturado"] = True
 
 
 # --------------------------------------------------------------------------- preguntar al usuario
@@ -426,7 +430,14 @@ def revisar_confirmacion(texto: str, perfil: dict, ticket: dict) -> tuple[list[s
             faltan.append("total")
     cp = perfil.get("cp")
     if cp:
-        otros = {m for m in re.findall(r"(?:c\.\s?p\.?|c[oó]digo\s+postal|domicilio\s+fiscal)[^0-9\n]{0,25}(\d{5})\b", t, re.I)}
+        # Los CP del emisor (sucursal / lugar de expedición / domicilio del aviso de privacidad) no son del cliente
+        otros = set()
+        for m in re.finditer(r"(?:c\.\s?p\.?|c[oó]digo\s+postal|domicilio\s+fiscal)[^0-9\n]{0,25}(\d{5})\b", t, re.I):
+            antes = t[max(0, m.start() - 120):m.start()]
+            if re.search(r"sucursal|expedici|emisor|tienda|domicilio\s+ubicado|con\s+domicilio|aviso\s+de\s+privacidad",
+                         antes, re.I):
+                continue
+            otros.add(m.group(1))
         if otros and cp not in otros and not re.search(rf"\b{cp}\b", t):
             problemas.append(f"código postal {', '.join(sorted(otros))} (el tuyo es {cp})")
     reg = str(perfil.get("regimen") or "")
@@ -463,6 +474,10 @@ def verificar_antes_de_emitir(page: Page, ctx: dict, res: Resultado) -> None:
         # Hay portales que no repiten el RFC en la pantalla final (Chedraui lo pide al inicio en dos campos)
         criticos.remove("RFC")
         res.bitacora.append("el RFC no se repite en la pantalla final; se capturó desde el perfil al inicio")
+    if "nombre" in criticos and "nombre" in ctx.get("_capturados", ()):
+        # Palacio de Hierro: el nombre se captura en una pantalla anterior y la final solo lista productos
+        criticos.remove("nombre")
+        res.bitacora.append("el nombre no se repite en la pantalla final; se capturó desde el perfil antes")
     if criticos and not ctx.get("_verificado"):
         # Portal nuevo o en revisión: sin ver RFC y total no se arriesga una factura
         raise DatosNoCoinciden(f"no pudimos confirmar en el portal: {', '.join(criticos)}. No emitimos nada; lo revisamos.")
