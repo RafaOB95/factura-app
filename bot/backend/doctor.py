@@ -255,7 +255,7 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
     resumen, pr, estado = "", None, "sin_cambios"
     try:
         _git(trabajo, "clone", "-q", str(REPO), str(repo))
-        rama = f"doctor/{ticket_id[:8]}-{int(time.time())}"
+        rama = f"arreglo-doctor/{ticket_id[:8]}-{int(time.time())}"
         _git(repo, "checkout", "-q", "-b", rama)
         bot = repo / "bot"
         (bot / ".doctor").mkdir(exist_ok=True)
