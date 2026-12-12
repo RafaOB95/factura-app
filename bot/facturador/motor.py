@@ -147,6 +147,10 @@ def revisar_captcha(page: Page, ctx: dict) -> None:
     """Después de enviar un código: si el portal (página o ventana emergente) dice que no coincide, se avisa."""
     if not ctx.get("_captcha_enviado"):
         return
+    try:   # la ventana emergente de "código incorrecto" puede llegar unos milisegundos después del clic
+        page.wait_for_timeout(400)
+    except Exception:
+        pass
     textos = list(getattr(page, "_dialogos_factura", None) or [])
     try:
         textos.append(page.evaluate("() => (document.body && document.body.innerText) || ''"))
