@@ -44,8 +44,10 @@ Material:
 - facturador/motor.py (acciones de las recetas), facturador/recetas/*.yaml, facturador/comercios.yaml,
   facturador/agente.py, backend/worker.py.
 - Para VER un portal (aunque no tenga receta): `python -m facturador.explorar .doctor/caso.json --url <url>`
-  muestra el texto y los campos/botones con su selector. Con `--pasos borrador.yaml` (lista de acciones de
-  receta) corre esos pasos primero y te muestra dónde quedó: así vas avanzando paso a paso por el portal.
+  muestra el texto y los campos/botones con su selector. El navegador QUEDA ABIERTO entre llamadas: con
+  `--pasos .doctor/p.yaml` (lista de acciones de receta) corre SOLO los pasos nuevos desde donde se quedó y te
+  muestra la página. No repitas la pantalla 1 en cada llamada: el portal puede bloquear el ticket por "sesión
+  diferente" y cada vuelta cuesta otro código al dueño. `--reiniciar` empieza de cero (úsalo solo si hace falta).
 - Para probar una receta completa SIN EMITIR: `python -m facturador.probar .doctor/caso.json --receta <nombre>`.
 - Si el portal pide código de seguridad, usa la acción `captcha_usuario` en los pasos: el dueño lo escribe desde
   su celular. El puente para pedírselo SIEMPRE está activo en tus sesiones (variable DOCTOR_PUENTE). Si el paso
@@ -170,7 +172,7 @@ def relevo_captcha(puente: Path, t: dict, alto) -> None:
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
     if check and r.returncode:
-        raise RuntimeError(f"git {args[0]}: {r.stderr.strip()[:300]}")
+        raise RuntimeError(f"git {args[0]}: {r.stderr.strip()[-700:]}")
     return r.stdout.strip()
 
 
@@ -293,6 +295,12 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
         except Exception:
             resumen = (r.stdout or r.stderr)[-1500:]
         alto.set()
+        try:   # cierra el navegador de exploración si quedó abierto
+            import socket as _s
+            c = _s.socket(_s.AF_UNIX, _s.SOCK_STREAM); c.settimeout(10)
+            c.connect(str(bot / ".doctor" / "explorar.sock")); c.sendall(b'{"cerrar": true}\n'); c.recv(16); c.close()
+        except OSError:
+            pass
         shutil.rmtree(bot / ".doctor", ignore_errors=True)
 
         cambios = _git(repo, "status", "--porcelain")
@@ -323,7 +331,13 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                 if pr and solo_recetas(archivos) and _mezclar(int(pr.rstrip("/").rsplit("/", 1)[-1])):
                     estado = "aplicado"   # el bot se actualiza solo en unos minutos y reintenta el ticket
     except Exception as e:
-        estado, resumen = "error", f"{resumen}\n\nError del doctor: {type(e).__name__}: {str(e)[:300]}"
+        estado, resumen = "error", f"{resumen}\n\nError del doctor: {type(e).__name__}: {str(e)[-700:]}"
+        try:   # que el trabajo no se pierda: el parche queda guardado para aplicarlo a mano
+            parche = _git(repo, "format-patch", "-1", "--stdout", check=False) if cambios else ""
+            if parche:
+                resumen += "\n\n--- PARCHE ---\n" + parche[:60000]
+        except Exception:
+            pass
     finally:
         shutil.rmtree(trabajo, ignore_errors=True)
         with psycopg.connect(db, autocommit=True) as conn:
