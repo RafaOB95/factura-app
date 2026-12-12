@@ -19,6 +19,7 @@ import json
 import os
 import re
 import socket
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -29,7 +30,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from facturador import motor, agente, cruce
-from . import cfdi, doctor
+from . import avisos, cfdi, doctor
 from .almacen import desde_entorno
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -55,6 +56,15 @@ def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None
     guardar_uso_ia(conn, t["id"])
     conn.execute("select terminar_trabajo(%s, %s, %s, %s, %s, %s)",
                  (t["id"], worker, estado, mensaje, captura, reintentar_en))
+    nombre = (t.get("datos") or {}).get("comercio") or "Tu ticket"
+    if estado == "facturado":
+        avisos.avisar_usuario(conn, t.get("user_id"), f"Factura lista: {nombre}", mensaje or "Ya está en la app.",
+                              t["id"], urgente=False)
+    elif estado == "rechazado":
+        avisos.avisar_usuario(conn, t.get("user_id"), f"No se pudo facturar: {nombre}", mensaje or "", t["id"],
+                              urgente=False)
+    elif estado == "leido" and mensaje and mensaje.startswith("No pudimos leer"):
+        avisos.avisar_usuario(conn, t.get("user_id"), f"Revisa tu ticket: {nombre}", mensaje, t["id"])
     return estado
 
 
@@ -190,9 +200,16 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
 
     def pedir(png: bytes, aviso: str | None = None, opciones: dict | None = None,
               audio: bytes | None = None) -> str | None:
+        nombre = (t.get("datos") or {}).get("comercio") or "El portal"
         if not presente:
-            # Nadie en la app: no se muestra un código que caducaría sin que nadie lo vea
+            # Nadie en la app: no se muestra un código que caducaría sin que nadie lo vea. Se le avisa al
+            # celular; al tocar el aviso la app abre el ticket y vuelve a pedir el código (con imagen nueva)
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
+            if vuelta[0] == 0:
+                vuelta[0] = -1   # un solo aviso por intento
+                avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre} necesita tu código",
+                                      "Toca aquí y escribe el código de seguridad para terminar la factura.",
+                                      t["id"], accion="resolver")
             return None
         vuelta[0] += 1   # nombre distinto en cada imagen: el teléfono no muestra una vieja de su caché
         base = f"tickets/{t['user_id']}/captcha/{t['id']}_{vuelta[0]}"
@@ -207,6 +224,9 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
                         where id = %s""",
                      (ruta, ruta_audio, json.dumps(opciones or {}),
                       aviso or "escribe el código que aparece en la imagen", t["id"]))
+        if vuelta[0] == 1:   # la app pudo quedar en segundo plano: aviso con el primer código del intento
+            avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre}: escribe el código",
+                                  f"Tienes {espera_max // 60} minutos.", t["id"], accion="codigo")
         limite = time.time() + espera_max
         accion = None
         try:
@@ -242,6 +262,8 @@ def preguntar_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float
     """
     def preguntar(motivo: str, campos: list[dict], png: bytes | None) -> dict | None:
         captura = almacen.subir(f"tickets/{t['user_id']}/pregunta/{t['id']}.png", png, "image/png") if png else None
+        avisos.avisar_usuario(conn, t.get("user_id"), f"{(t.get('datos') or {}).get('comercio') or 'El portal'} pide un dato",
+                              motivo or "Toca aquí para responder.", t["id"])
         pregunta = {"motivo": motivo, "captura": captura,
                     "campos": [{k: c.get(k) for k in ("sel", "etiqueta", "opciones", "valor")} for c in campos]}
         conn.execute("""update tickets set pregunta = %s::jsonb, pregunta_pedida = now(), pregunta_respuesta = null,
@@ -877,6 +899,10 @@ def al_arrancar() -> None:
     from .sembrar_comercios import agregar_nuevos
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
         try:
+            avisos.asegurar_llaves(conn)
+        except Exception as e:
+            print(f"[inicio] llaves de avisos: {e}", flush=True)
+        try:
             n = agregar_nuevos(conn)
             if n:
                 print(f"[inicio] {n} comercio(s) nuevo(s) del catálogo", flush=True)
@@ -942,6 +968,29 @@ def liberar_huerfanos() -> None:
             print(f"[inicio] {n} ticket(s) a medias regresaron a la cola", flush=True)
 
 
+def limpiar_archivos() -> int:
+    """Retención: las capturas de error (pueden mostrar datos personales que precarga un portal) se borran
+    cuando el ticket ya se facturó, se borró o pasaron 7 días; las imágenes de código de seguridad, al día."""
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
+        filas = conn.execute(r"""
+            select o.bucket_id || '/' || o.name ruta from storage.objects o
+             where o.bucket_id = 'tickets' and (
+               (o.name like '%%\_error.png' and (
+                   o.created_at < now() - interval '7 days'
+                   or not exists (select 1 from tickets t where o.name like '%%' || t.id::text || '\_error.png'
+                                  and t.estado <> 'facturado')))
+               or (o.name like '%%/captcha/%%' and o.created_at < now() - interval '1 day'))""").fetchall()
+        rutas = [f["ruta"] for f in filas]
+        if not rutas:
+            return 0
+        desde_entorno().borrar(rutas)
+        conn.execute("update tickets set captura_path = null where captura_path = any(%s)", (rutas,))
+        conn.execute("""update tickets set captcha_path = null, captcha_audio_path = null
+                         where captcha_pedido is null and captcha_path = any(%s)""", (rutas,))
+        print(f"[limpieza] {len(rutas)} archivo(s) viejos borrados", flush=True)
+        return len(rutas)
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--una-vez", action="store_true")
@@ -960,6 +1009,7 @@ def main():
     hijos: list = []
     proxima_revision = time.time() + 60
     proximo_latido = 0.0
+    proxima_limpieza = time.time() + 120
     while True:
         # Si un trabajador muere (p. ej. Chromium se cae), se levanta otro; la cola nunca se queda sola
         hijos = [h for h in hijos if h.is_alive()]
@@ -971,6 +1021,12 @@ def main():
         if time.time() >= proximo_latido:
             latido()
             proximo_latido = time.time() + 60
+        if time.time() >= proxima_limpieza:
+            proxima_limpieza = time.time() + 6 * 3600
+            try:
+                limpiar_archivos()
+            except Exception as e:
+                print(f"[limpieza] {type(e).__name__}: {str(e)[:200]}", flush=True)
         if time.time() >= proxima_revision:
             proxima_revision = time.time() + 300
             if hay_version_nueva() and sin_trabajo_en_curso():
@@ -1015,7 +1071,13 @@ def actualizar_codigo() -> bool:
     try:
         antes = _git("rev-parse", "HEAD")
         _git("pull", "-q", "--ff-only", "origin", "main")
-        return _git("rev-parse", "HEAD") != antes
+        despues = _git("rev-parse", "HEAD")
+        if despues != antes and _git("diff", "--name-only", antes, despues, "--", "bot/requirements.txt"):
+            import subprocess
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r",
+                                str(RAIZ / "requirements.txt")], capture_output=True, text=True, timeout=900)
+            print(f"[actualización] dependencias: {'ok' if r.returncode == 0 else r.stderr[-300:]}", flush=True)
+        return despues != antes
     except Exception as e:
         print(f"[actualización] falló el pull: {e}", flush=True)
         return False

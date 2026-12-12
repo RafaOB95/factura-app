@@ -88,6 +88,59 @@ async function cargar() {
   perfil = p.data; comercios = c.data || []; tickets = t.data || []; facturas = f.data || [];
 }
 
+/* ------------------------------------------------------------------ avisos al celular (Web Push) */
+const pushPosible = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+const instalada = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+
+function cajaAvisos(siempre = false) {
+  if (pushPosible() && Notification.permission === "granted")
+    return siempre ? `<div class="caja"><p class="mini">🔔 Avisos activados en este dispositivo.</p></div>` : "";
+  if (!pushPosible())
+    return esIOS() && !instalada()
+      ? `<div class="caja aviso"><p><b>Activa los avisos</b> para enterarte cuando un portal pida tu código.</p>
+           <p class="mini">En iPhone: toca Compartir → «Agregar a pantalla de inicio», abre la app desde ahí y vuelve aquí.</p></div>`
+      : (siempre ? `<div class="caja"><p class="mini">Este navegador no permite avisos.</p></div>` : "");
+  if (Notification.permission === "denied")
+    return siempre ? `<div class="caja"><p class="mini">Bloqueaste los avisos; actívalos en los ajustes del navegador para esta app.</p></div>` : "";
+  return `<div class="caja aviso"><p><b>Activa los avisos</b> para enterarte cuando un portal pida tu código o tu factura esté lista.</p>
+    <button class="btn prim full" data-avisos>Activar avisos</button></div>`;
+}
+
+function b64aBytes(b64) {
+  const s = atob((b64 + "=".repeat((4 - b64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(s, c => c.charCodeAt(0));
+}
+
+async function suscribirAvisos(pedirPermiso) {
+  if (!pushPosible() || !usuario) return false;
+  if (pedirPermiso && Notification.permission === "default") await Notification.requestPermission();
+  if (Notification.permission !== "granted") return false;
+  const { data: llave } = await sb.rpc("vapid_publica");
+  if (!llave) return false;
+  const reg = await navigator.serviceWorker.ready;
+  let sus = await reg.pushManager.getSubscription();
+  if (!sus) sus = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(llave) });
+  const j = sus.toJSON();
+  const r = await sb.rpc("guardar_suscripcion", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+  return !r.error;
+}
+
+// Al tocar un aviso: ?ticket=<id>&accion=resolver|codigo abre el ticket (y pide el código si hacía falta)
+async function abrirDesdeAviso() {
+  const q = new URLSearchParams(location.search);
+  const id = q.get("ticket");
+  if (!id) return;
+  history.replaceState(null, "", location.pathname);
+  const t = tickets.find(x => x.id === id);
+  if (!t) return;
+  vista = "tickets"; abierto = id; pintar();
+  if (q.get("accion") === "resolver" && t.falta_codigo && !t.captcha_pedido) {
+    const r = await sb.rpc("resolver_codigo", { p_id: id });
+    if (r.data === "en_cola") { t.estado = "en_cola"; pintar(); toast("Abriendo el portal; en unos segundos aparece el código."); }
+  }
+}
+
 /* ------------------------------------------------------------------ vistas */
 const V = $("vista");
 function pintar() {
@@ -149,6 +202,7 @@ function vTickets() {
   const lista = (filtro ? grupos[filtro] : ts).slice().sort((a, b) => (a.vence || "9").localeCompare(b.vence || "9"));
   const res = (k, n, txt, cls = "") => `<button class="res ${cls}" data-filtro="${k}" aria-pressed="${filtro === k}"><b>${n}</b><span>${txt}</span></button>`;
   return `
+    ${cajaAvisos()}
     <div class="resumen">
       ${res("accion", accion.length, "Esperan tu acción", accion.length ? "alerta" : "")}
       ${res("pronto", pronto.length, "Vencen esta semana", pronto.length ? "alerta" : "")}
@@ -276,6 +330,7 @@ function vPerfil() {
       </details>
       <button class="btn prim full" type="submit">${perfil ? "Guardar cambios" : "Guardar y empezar"}</button>
     </form>
+    ${cajaAvisos(true)}
     <p class="mini">Sesión: ${esc(usuario?.email)}</p>
     <button class="btn full" data-salir>Cerrar sesión</button>`;
 }
@@ -641,6 +696,12 @@ document.addEventListener("click", async ev => {
     if (!r.data?.length) return toast("Ahora mismo lo estamos procesando; bórralo en un momento.");
     tickets = tickets.filter(x => x !== t); abierto = null; pintar(); return toast("Ticket borrado");
   }
+  if ("avisos" in el.dataset) {
+    el.disabled = true;
+    const ok = await suscribirAvisos(true).catch(() => false);
+    pintar();
+    return toast(ok ? "Listo: te avisaremos en este dispositivo." : "No se activaron los avisos.");
+  }
   if ("salir" in el.dataset) { await sb.auth.signOut(); return; }
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && abierto) { abierto = null; pintar(); } });
@@ -660,6 +721,8 @@ async function alEntrar(session) {
   if (canal) { sb.removeChannel(canal); canal = null; }
   if (!usuario) { perfil = null; tickets = []; facturas = []; return pintar(); }
   await cargar(); pintar();
+  suscribirAvisos(false).catch(() => {});   // renueva la suscripción si el permiso ya estaba dado
+  abrirDesdeAviso();
   canal = sb.channel("mis-tickets")
     .on("postgres_changes", { event: "*", schema: "public", table: "tickets", filter: `user_id=eq.${usuario.id}` }, async () => {
       const antes = new Map(tickets.map(t => [t.id, t]));
