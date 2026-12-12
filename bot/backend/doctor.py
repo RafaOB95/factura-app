@@ -50,6 +50,8 @@ Material:
 Reglas:
 - Cambios mínimos y generales (que sirvan a otros comercios con el mismo portal), con un comentario corto en
   español que diga qué verificaste en el portal y cuándo.
+- PREFIERE resolverlo solo con la receta (facturador/recetas/*.yaml y comercios.yaml): esos arreglos se aplican
+  solos. Cambia motor.py u otro código solo si es indispensable; esos los tiene que aprobar el dueño.
 - Si es un comercio nuevo: crea facturador/recetas/<nombre>.yaml con estado: borrador y agrégalo a
   facturador/comercios.yaml (con `dominio:` si se reconoce por la URL del portal).
 - No toques secretos, la base de datos, ni archivos fuera de este repositorio. No hagas commits (lo hago yo).
@@ -124,6 +126,24 @@ def _caso(conn, t: dict, motivo: str) -> dict:
             "variables": (c or {}).get("variables") or {}, "diagnosticos": diags}
 
 
+# Lo que se aplica solo (sin aprobación): recetas y catálogo de comercios. Un error ahí afecta a un portal y el
+# candado antes de emitir + la validación del XML impiden una factura incorrecta. El motor y el resto del código
+# (afectan a todos los comercios) se quedan para que el dueño apruebe.
+AUTOMATICO = ("bot/facturador/recetas/", "bot/facturador/comercios.yaml")
+
+
+def solo_recetas(archivos: list[str]) -> bool:
+    return bool(archivos) and all(a.startswith(AUTOMATICO) and (a.endswith(".yaml")) for a in archivos)
+
+
+def _mezclar(numero: int) -> bool:
+    r = httpx.put(f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{numero}/merge",
+                  headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                           "Accept": "application/vnd.github+json"},
+                  json={"merge_method": "squash"}, timeout=30)
+    return r.status_code == 200
+
+
 def _crear_pr(rama: str, titulo: str, cuerpo: str) -> str | None:
     r = httpx.post(f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
                    headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
@@ -188,6 +208,7 @@ def atender(ticket_id: str, motivo: str) -> None:
                 resumen += "\n\n(No subí el cambio: las pruebas fallan.)\n" + prueba.stdout[-800:]
             else:
                 _git(repo, "add", "-A")
+                archivos = _git(repo, "diff", "--cached", "--name-only").splitlines()
                 _git(repo, "-c", "user.name=Doctor del bot", "-c", "user.email=doctor@factura.local",
                      "commit", "-q", "-m", f"Doctor: {motivo[:60]}")
                 url = f"https://x-access-token:{os.environ['GITHUB_TOKEN']}@github.com/{GITHUB_REPO}.git"
@@ -196,6 +217,8 @@ def atender(ticket_id: str, motivo: str) -> None:
                                f"Sesión automática del doctor por el ticket `{ticket_id}`.\n\n**Motivo:** {motivo}\n\n"
                                f"{resumen}\n\n---\nAl mezclarlo, el bot se actualiza solo y reintenta el ticket.")
                 estado = "pr" if pr else "sin_pr"
+                if pr and solo_recetas(archivos) and _mezclar(int(pr.rstrip("/").rsplit("/", 1)[-1])):
+                    estado = "aplicado"   # el bot se actualiza solo en unos minutos y reintenta el ticket
     except Exception as e:
         estado, resumen = "error", f"{resumen}\n\nError del doctor: {type(e).__name__}: {str(e)[:300]}"
     finally:
@@ -207,8 +230,12 @@ def atender(ticket_id: str, motivo: str) -> None:
                 conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
                              (json.dumps({"doctor_pr": pr}), ticket_id))
 
-    if pr:
-        avisar("Corrección lista para aprobar", resumen[:900] + "\n\nToca para abrir el PR.", pr, "high")
+    if estado == "aplicado":
+        avisar("Arreglado solo", resumen[:900] + "\n\nEra un ajuste de receta: ya se aplicó y el ticket se reintenta.",
+               pr, "low")
+    elif pr:
+        avisar("Corrección lista para aprobar", resumen[:900] + "\n\nToca cambios en el motor: revísalo y dale Merge.",
+               pr, "high")
     else:
         avisar("El doctor no pudo corregirlo", (resumen or estado)[:900], prioridad="default")
 
