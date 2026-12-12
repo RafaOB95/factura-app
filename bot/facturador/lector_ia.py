@@ -68,6 +68,8 @@ def leer_con_api(foto: bytes) -> dict:
         messages=[{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(foto).decode()}},
             {"type": "text", "text": INSTRUCCION}]}])
+    from . import uso_ia
+    uso_ia.de_usage_api("lectura", os.environ.get("AGENTE_MODELO", "claude-sonnet-5-5"), getattr(r, "usage", None))
     uso = next(b for b in r.content if getattr(b, "type", None) == "tool_use")
     return _limpiar(dict(uso.input))
 
@@ -83,6 +85,8 @@ def leer_con_pro(foto: bytes, correr=subprocess.run) -> dict:
         r = correr(cmd, input=f"{INSTRUCCION}\n\nLa foto está en: {ruta}", capture_output=True, text=True, timeout=180,
                    cwd=tmp, env={k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"})
     salida = json.loads(r.stdout)
+    from . import uso_ia
+    uso_ia.de_claude_code("lectura", os.environ.get("AGENTE_MODELO_PRO", "sonnet"), salida)
     if salida.get("is_error"):
         raise RuntimeError(str(salida.get("result"))[:300])
     return _limpiar(salida.get("structured_output") or json.loads(salida.get("result") or "{}"))
