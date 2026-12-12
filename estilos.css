@@ -220,3 +220,4 @@ details[open] summary { margin-bottom: 6px; }
   color: #fff; background: rgba(14,107,98,.85); padding: 4px 12px; border-radius: 999px; font-size: .85rem; }
 .partes-ticket { display: flex; flex-direction: column; gap: 4px; align-items: center; }
 .partes-ticket .foto-mini { margin: 0; }
+.escaner [hidden] { display: none !important; }

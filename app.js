@@ -660,6 +660,7 @@ async function enviarTicket() {
   const c = comercios.find(x => x.clave === clave);
   const datos = { capturado_por: c ? "usuario" : "foto" };
   if (foto.calidad?.nitidez != null) datos.foto_nitidez = foto.calidad.nitidez;
+  if (foto.escaner) datos.escaner = foto.escaner;   // para afinar el escáner con tickets reales
   if ($("tPago").value) datos.forma_pago_sat = $("tPago").value;
   if (c) { datos.comercio = c.nombre; if (c.rfcs?.[0]) datos.rfc_emisor = c.rfcs[0]; }
   if ($("tFecha").value) datos.fecha = $("tFecha").value;
@@ -734,6 +735,7 @@ document.addEventListener("click", async ev => {
     const problemas = [...new Set(revisiones.flatMap(q => q.problemas.filter(x => !(r.partes && /resolución/.test(x)))))];
     const calidad = { nitidez: Math.min(...revisiones.map(q => q.nitidez ?? 999)), problemas };
     foto = { blob: blobs[0], url: URL.createObjectURL(blobs[0]), calidad, escaneada: true,
+             escaner: { camara: r.camara, partes: blobs.length, manual: !!r.manual },
              partes: r.partes ? blobs.map(b => ({ blob: b, url: URL.createObjectURL(b) })) : null };
     const g = leerFormTicket(); pintar(); return restaurarFormTicket(g);
   }
