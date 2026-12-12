@@ -232,7 +232,10 @@ function vTickets() {
 function vNuevo() {
   const opciones = comercios.map(c => `<option value="${c.clave}">${esc(c.nombre)}</option>`).join("");
   return `
-    ${foto ? (foto.pdf ? `<div class="caja"><b>📄 ${esc(foto.nombre)}</b></div>` : `<img class="foto-mini" src="${foto.url}" alt="Foto del ticket">`)
+    ${foto ? (foto.pdf ? `<div class="caja"><b>📄 ${esc(foto.nombre)}</b></div>`
+        : foto.partes ? `<div class="partes-ticket">${foto.partes.map((q, i) => `<img class="foto-mini" src="${q.url}" alt="Parte ${i + 1} del ticket">`).join("")}
+            <p class="mini">Ticket largo en ${foto.partes.length} partes</p></div>`
+        : `<img class="foto-mini" src="${foto.url}" alt="Foto del ticket">`)
         + (foto.calidad?.problemas?.length && !foto.aceptada
             ? `<div class="caja aviso"><p><b>La foto ${esc(foto.calidad.problemas.join(" y "))}.</b> Podríamos leer mal un número y el portal rechazaría el ticket.</p>
                  <p class="mini">Tip: ticket plano, buena luz sin reflejos y el celular quieto, sin acercarte de más.</p>
@@ -611,6 +614,15 @@ async function crearTicket(archivo, datos, clave) {
   const id = uuid(), ruta = `${usuario.id}/${id}.${archivo.pdf ? "pdf" : "jpg"}`;
   const up = await sb.storage.from("tickets").upload(ruta, archivo.blob, { contentType: archivo.pdf ? "application/pdf" : "image/jpeg" });
   if (up.error) throw up.error;
+  if (archivo.partes?.length > 1) {   // ticket largo: las demás partes, en orden (el bot las lee juntas)
+    datos = { ...datos, fotos_extra: [] };
+    for (const [i, q] of archivo.partes.slice(1).entries()) {
+      const r2 = `${usuario.id}/${id}_p${i + 2}.jpg`;
+      const u = await sb.storage.from("tickets").upload(r2, q.blob, { contentType: "image/jpeg" });
+      if (u.error) throw u.error;
+      datos.fotos_extra.push("tickets/" + r2);
+    }
+  }
   const r = await sb.from("tickets").insert({ id, user_id: usuario.id, perfil_id: perfil.id, foto_path: "tickets/" + ruta, datos,
     comercio_clave: clave || null, uso_cfdi: perfil.uso_cfdi }).select().single();
   if (r.error) throw r.error;
@@ -716,8 +728,13 @@ document.addEventListener("click", async ev => {
     const r = await Escaner.abrir().catch(() => ({ sistema: true }));
     if (!r) return;
     if (r.sistema) return $("inFoto")?.click();   // sin cámara en la app (o el usuario la prefiere): la del celular
-    const calidad = await revisarFoto(r.blob);
-    foto = { blob: r.blob, url: URL.createObjectURL(r.blob), calidad, escaneada: true };
+    const blobs = r.partes || [r.blob];
+    const revisiones = await Promise.all(blobs.map(b => revisarFoto(b)));
+    // Ticket largo en partes: cada parte es angosta a propósito, así que "poca resolución" ya no aplica
+    const problemas = [...new Set(revisiones.flatMap(q => q.problemas.filter(x => !(r.partes && /resolución/.test(x)))))];
+    const calidad = { nitidez: Math.min(...revisiones.map(q => q.nitidez ?? 999)), problemas };
+    foto = { blob: blobs[0], url: URL.createObjectURL(blobs[0]), calidad, escaneada: true,
+             partes: r.partes ? blobs.map(b => ({ blob: b, url: URL.createObjectURL(b) })) : null };
     const g = leerFormTicket(); pintar(); return restaurarFormTicket(g);
   }
   if ("usarAsi" in el.dataset && foto) { foto.aceptada = true; const g = leerFormTicket(); pintar(); return restaurarFormTicket(g); }

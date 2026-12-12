@@ -9,6 +9,10 @@
   const PROC = 240;          // lado mayor del cuadro que se analiza (rápido en el celular)
   const QUIETO = 6;          // cuadros seguidos sin moverse para disparar (~0.8 s)
   const NITIDO = 40;         // mismo umbral que revisarFoto (app.js)
+  const MAX_PARTES = 4;
+  // Para que el lector no confunda dígitos, el ticket (~40 letras por renglón) necesita ~550 px de ancho en la foto
+  const ANCHO_LEGIBLE = 550;
+  const LARGO = 2.2;         // alto/ancho a partir del cual "no cabe con letra legible" significa ticket largo
 
   // ------------------------------------------------------------ detección (funciones puras, se prueban aparte)
   function gris(px, n) {
@@ -116,6 +120,36 @@
     return b.map((v, i) => v / A[i][i]);
   }
 
+  // Ancho y alto del ticket (promedio de lados opuestos) en las unidades de las esquinas
+  function medidas(q) {
+    return { ancho: (distancia(q[0], q[1]) + distancia(q[3], q[2])) / 2,
+             alto: (distancia(q[0], q[3]) + distancia(q[1], q[2])) / 2 };
+  }
+
+  // Qué decir en el modo por partes (o null si esta parte ya se puede tomar)
+  function diagnosticoParte(d, indice, anchoVideo, minimo) {
+    if (d.media < 45) return "Necesitamos más luz";
+    if (!d.esquinas || d.fraccion < 0.06) return "Apunta al ticket";
+    const b = d.bordes, toca = n => n > 2;
+    if (toca(b.izq) || toca(b.der)) return "Aléjate un poco: que se vean los dos lados";
+    if (anchoVideo < minimo) return "Acércate más";
+    if (indice === 0 && toca(b.arriba)) return "Sube: que se vea el principio del ticket";
+    if (indice > 0 && !toca(b.arriba)) return "Baja a la siguiente parte";
+    return null;
+  }
+
+  // Huella chica del ticket (para saber si ya te moviste después de tomar una parte)
+  function huella(g, w, h, q) {
+    const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
+    const x0 = Math.max(0, Math.min(...xs)), x1 = Math.min(w - 1, Math.max(...xs));
+    const y0 = Math.max(0, Math.min(...ys)), y1 = Math.min(h - 1, Math.max(...ys));
+    const out = new Float32Array(24 * 24);
+    for (let j = 0; j < 24; j++) for (let i = 0; i < 24; i++)
+      out[j * 24 + i] = g[Math.round(y0 + (y1 - y0) * j / 23) * w + Math.round(x0 + (x1 - x0) * i / 23)];
+    return out;
+  }
+  function diferencia(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; }
+
   function distancia(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
 
   // Agranda el cuadrilátero un poco hacia afuera (no cortar el borde del ticket)
@@ -173,11 +207,14 @@
     d.innerHTML = `
       <video playsinline muted autoplay></video>
       <svg class="esc-contorno" preserveAspectRatio="xMidYMid meet"><polygon points=""/></svg>
+      <div class="esc-sombra" hidden></div>
       <div class="esc-msg" role="status" aria-live="polite">Abriendo la cámara…</div>
+      <div class="esc-cuenta" hidden></div>
       <div class="esc-botones">
         <button type="button" class="btn" data-esc="cancelar">Cancelar</button>
         <button type="button" class="esc-disparo" data-esc="disparar" aria-label="Tomar foto ya"></button>
         <button type="button" class="btn" data-esc="sistema">Cámara normal</button>
+        <button type="button" class="btn" data-esc="terminar" hidden>Ya terminé</button>
       </div>`;
     document.body.appendChild(d);
     return d;
@@ -202,6 +239,24 @@
 
     const peq = document.createElement("canvas"), pctx = peq.getContext("2d", { willReadFrequently: true });
     let ultimo = null, quietos = 0, terminado = false, cuadro = 0, nitidezActual = 0;
+    let modoPartes = false, partes = [], huellaAnterior = null, ultimaG = null, pausaHasta = 0;
+    const sombra = capa.querySelector(".esc-sombra"), cuenta = capa.querySelector(".esc-cuenta");
+    const minimo = () => Math.min(ANCHO_LEGIBLE, 0.8 * Math.min(video.videoWidth, video.videoHeight));
+
+    function entrarPartes() {
+      modoPartes = true; quietos = 0;
+      capa.classList.add("esc-partes");
+      capa.querySelector('[data-esc="sistema"]').hidden = true;
+      guia();
+    }
+    function guia() {
+      sombra.hidden = false;
+      sombra.className = "esc-sombra " + (partes.length ? "esc-sombra-arriba" : "esc-sombra-abajo");
+      sombra.textContent = partes.length ? "aquí, un poco de lo anterior" : "esta parte va después";
+      cuenta.hidden = false;
+      cuenta.textContent = `Ticket largo · parte ${partes.length + 1}`;
+      capa.querySelector('[data-esc="terminar"]').hidden = !partes.length;
+    }
 
     function cerrar() { terminado = true; stream.getTracks().forEach(t => t.stop()); capa.remove(); }
 
@@ -225,12 +280,15 @@
       return enderezar(zona, quad, maximo);
     }
 
+    let tomarParte;
     return await new Promise(resolve => {
+      const aBlob = c => new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
       const fin = async (canvas, extra = {}) => {
         cerrar();
         if (!canvas) return resolve(null);
-        const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.88));
-        resolve({ blob, ...extra });
+        const lista = Array.isArray(canvas) ? canvas : [canvas];
+        const blobs = await Promise.all(lista.map(aBlob));
+        resolve({ blob: blobs[0], partes: blobs.length > 1 ? blobs : null, ...extra });
       };
       capa.addEventListener("click", ev => {
         const b = ev.target.closest("[data-esc]"); if (!b) return;
@@ -240,8 +298,25 @@
           document.getElementById("inFoto")?.click();
           cerrar(); return resolve(null);
         }
-        if (b.dataset.esc === "disparar") return fin(capturar(ultimo), { manual: true });
+        if (b.dataset.esc === "terminar") return partes.length ? fin(partes, { manual: true }) : null;
+        if (b.dataset.esc === "disparar") {
+          if (!modoPartes) return fin(capturar(ultimo), { manual: true });
+          return tomarParte(ultimo, ultimaG, true);
+        }
       });
+
+      tomarParte = (q, g, manual = false) => {
+        if (!q) return;
+        partes.push(capturar(q));
+        const d = ultimoD;
+        const veFinal = d && d.bordes && !(d.bordes.abajo > 2);
+        if (veFinal || partes.length >= MAX_PARTES || (manual && veFinal)) return fin(partes, { nitidez: Math.round(nitidezActual) });
+        huellaAnterior = g ? huella(g, peq.width, peq.height, q) : null;
+        quietos = 0; pausaHasta = Date.now() + 700;
+        capa.classList.add("esc-listo"); setTimeout(() => capa.classList.remove("esc-listo"), 400);
+        guia();
+      };
+      let ultimoD = null;
 
       function paso() {
         if (terminado) return;
@@ -249,12 +324,40 @@
         const k = PROC / Math.max(vw, vh), w = Math.round(vw * k), h = Math.round(vh * k);
         if (peq.width !== w) { peq.width = w; peq.height = h; svg.setAttribute("viewBox", `0 0 ${w} ${h}`); }
         pctx.drawImage(video, 0, 0, w, h);
-        const d = detectar(gris(pctx.getImageData(0, 0, w, h).data, w * h), w, h);
-        let aviso = diagnostico(d, w, h);
+        const g = gris(pctx.getImageData(0, 0, w, h).data, w * h);
+        const d = detectar(g, w, h);
+        ultimoD = d; ultimaG = g;
+        const s = vw / w;
+        let aviso = null;
+        if (!modoPartes) {
+          aviso = diagnostico(d, w, h);
+          const b = d.bordes || {}, toca = n => n > 2;
+          if (d.esquinas && (toca(b.arriba) || toca(b.abajo)) && !toca(b.izq) && !toca(b.der) && d.fraccion <= 0.85) {
+            // Se sale por arriba o por abajo pero no por los lados: un ticket corto así de cerca ya tocaría los
+            // lados, así que si lo que se ve es alargado, el ticket es largo → por partes
+            const m = medidas(d.esquinas);
+            if (m.alto / m.ancho > LARGO) { entrarPartes(); aviso = null; }
+          }
+          if (!aviso && !modoPartes) {
+            // Cabe completo: ¿con letra legible? Si no, y es alargado, se toma por partes
+            const m = medidas(d.esquinas), anchoVideo = m.ancho * s;
+            if (anchoVideo < minimo()) {
+              if (m.alto / m.ancho > LARGO) { entrarPartes(); aviso = "Ticket largo: lo tomamos en partes. Acércate a la parte de arriba"; }
+              else aviso = "Acércate";
+            }
+          }
+        }
+        if (modoPartes && aviso === null) {
+          aviso = diagnosticoParte(d, partes.length, d.esquinas ? medidas(d.esquinas).ancho * s : 0, minimo());
+          if (!aviso && Date.now() < pausaHasta) aviso = `Parte ${partes.length} lista. Baja a la siguiente`;
+          if (!aviso && huellaAnterior && diferencia(huella(g, w, h, d.esquinas), huellaAnterior) < 12)
+            aviso = `Parte ${partes.length} lista. Baja a la siguiente`;
+        }
         poligono.setAttribute("points", d.esquinas ? d.esquinas.map(p => p.join(",")).join(" ") : "");
         if (!aviso) {
           const mov = ultimo ? Math.max(...d.esquinas.map((p, i) => distancia(p, ultimo[i]))) / w : 1;
-          quietos = mov < 0.02 ? quietos + 1 : 0;
+          // Por partes el usuario va bajando la cámara: basta con menos quietud (la nitidez sigue mandando)
+          quietos = mov < (modoPartes ? 0.03 : 0.02) ? quietos + 1 : 0;
           // La nitidez cuesta más: se mide cada 3 cuadros, sobre el ticket a buena resolución
           if (cuadro++ % 3 === 0) {
             const vista = capturar(d.esquinas, 800);
@@ -262,12 +365,16 @@
           }
           if (quietos < 2) aviso = "No te muevas…";
           else if (nitidezActual < NITIDO) aviso = "Enfocando… no te muevas";
-          else if (quietos >= QUIETO) {
-            capa.classList.add("esc-listo"); msg.textContent = "¡Listo!";
-            return fin(capturar(d.esquinas), { nitidez: Math.round(nitidezActual) });
+          else if (quietos >= (modoPartes ? 3 : QUIETO)) {
+            if (modoPartes) { tomarParte(d.esquinas, g); aviso = terminado ? "¡Listo!" : `Parte ${partes.length} lista. Baja a la siguiente`; }
+            else {
+              capa.classList.add("esc-listo"); msg.textContent = "¡Listo!";
+              return fin(capturar(d.esquinas), { nitidez: Math.round(nitidezActual) });
+            }
           } else aviso = "Así, quieto…";
         } else quietos = 0;
         ultimo = d.esquinas || null;
+        if (terminado) return;
         capa.classList.toggle("esc-ok", !aviso || /quieto|muevas/.test(aviso));
         msg.textContent = aviso;
         setTimeout(() => requestAnimationFrame(paso), 90);
@@ -276,5 +383,5 @@
     });
   }
 
-  window.Escaner = { abrir, _prueba: { gris, otsu, detectar, mancha, diagnostico, homografia, enderezar, nitidez } };
+  window.Escaner = { abrir, _prueba: { gris, otsu, detectar, mancha, diagnostico, diagnosticoParte, medidas, huella, diferencia, homografia, enderezar, nitidez } };
 })();
