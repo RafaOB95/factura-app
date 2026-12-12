@@ -1,4 +1,8 @@
 """Código de seguridad equivocado: el motor lo detecta (página o ventana emergente) y pide otro."""
+import functools
+import http.server
+import threading
+
 import pytest
 from pathlib import Path
 from facturador import motor
@@ -26,9 +30,21 @@ RECETA = {"nombre": "prueba", "pasos": [
 ]}
 
 
+def _servir(tmp_path, html: str) -> str:
+    """El portal falso se sirve por HTTP: con file:// el navegador no siempre conserva sessionStorage entre
+    recargas (el contador de intentos volvía a 0 y la prueba fallaba al azar)."""
+    (tmp_path / "portal.html").write_text(html, encoding="utf-8")
+    class Callado(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+    manejador = functools.partial(Callado, directory=str(tmp_path))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), manejador)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_address[1]}/portal.html"
+
+
 def _correr(tmp_path, respuestas):
-    html = tmp_path / "portal.html"
-    html.write_text(PORTAL, encoding="utf-8")
+    url = _servir(tmp_path, PORTAL)
     pedidos = []
 
     def pedir(png, aviso=None):
@@ -37,7 +53,7 @@ def _correr(tmp_path, respuestas):
 
     try:
         res = motor.facturar(RECETA, {"total": 1}, {"rfc": "X"}, salida=tmp_path,
-                             variables={"url": html.as_uri()}, pedir_captcha=pedir)
+                             variables={"url": url}, pedir_captcha=pedir)
     except Exception as e:
         pytest.skip(f"sin chromium: {e}")
     return res, pedidos
@@ -54,9 +70,8 @@ def test_codigo_equivocado_pide_otro(tmp_path):
 
 def test_tres_codigos_malos_deja_resolver(tmp_path):
     PORTAL_SIEMPRE_MAL = PORTAL.replace("else document.getElementById('zona').innerHTML", "else alert('Código incorrecto'); if (0) x")
-    html = tmp_path / "portal.html"
-    html.write_text(PORTAL_SIEMPRE_MAL, encoding="utf-8")
+    url = _servir(tmp_path, PORTAL_SIEMPRE_MAL)
     res = motor.facturar(RECETA, {"total": 1}, {"rfc": "X"}, salida=tmp_path,
-                         variables={"url": html.as_uri()}, pedir_captcha=lambda png, aviso=None: "MAL")
+                         variables={"url": url}, pedir_captcha=lambda png, aviso=None: "MAL")
     assert res.estado == "requiere_usuario"
     assert "3 veces" in res.mensaje
