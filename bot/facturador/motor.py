@@ -846,7 +846,11 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         if ya:
             if arg.get("ir"):
                 _ejecutar_accion(page, {"ir": arg["ir"]}, ctx, res, salida)
-                time.sleep(2)
+            if arg.get("esperar_texto"):
+                # La lista de facturas se pinta después de cargar la página (Parrot): se espera a que aparezca
+                limite = time.time() + 30
+                while not re.search(arg["esperar_texto"], texto_pagina(page), re.I) and time.time() < limite:
+                    time.sleep(1)
             if arg.get("descargar_api"):
                 _ejecutar_accion(page, {"descargar_api": arg["descargar_api"]}, ctx, res, salida)
             else:
