@@ -602,6 +602,14 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             return res, None, nombre
         finally:
             if res.estado not in ("simulado", "emitido"):
+                # Para el diagnóstico (Supabase) y el doctor: qué decía la página cuando el agente se rindió
+                try:
+                    res.datos["texto_pagina"] = motor.texto_pagina(page)[:3000]
+                    res.datos["url_final"] = page.url
+                    res.datos["ultimo_paso"] = (ag.pasos[-1] if ag.pasos else None)
+                    res.datos.setdefault("pasos_agente", ag.pasos[-15:])
+                except Exception:
+                    pass
                 try:
                     cap = salida / f"error_agente_{int(time.time())}.png"
                     page.screenshot(path=str(cap), full_page=True)

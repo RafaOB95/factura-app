@@ -471,12 +471,17 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
             if res.estado not in ("simulado", "emitido", "requiere_usuario"):
                 diagnosticar(conn, t, c, res, origen, receta)
-                if origen in ("agente", "reparacion") and res.fase != "emitir" and registrar_intento_ia(conn, t, res):
+                # El agente (IA) ya tuvo su oportunidad y no pudo: entra el doctor en ese momento. No se espera
+                # un segundo fallo (un ticket en revisión no se reintenta solo, así que nunca llegaría).
+                es_ticket = res.datos.get("rechazo_portal") or "lento o caído" in (res.mensaje or "")
+                if origen in ("agente", "reparacion") and res.fase != "emitir" and not es_ticket:
+                    registrar_intento_ia(conn, t, res)
+                    comercio = (c or {}).get("nombre") or t["datos"].get("comercio") or "comercio nuevo"
                     conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
-                                 ((c or {}).get("clave"), t["id"], f"el agente falló dos veces igual: {res.mensaje}"))
-                    llamar_doctor(t, f"el agente falló dos veces igual en {(c or {}).get('nombre') or t['datos'].get('comercio')}: {res.mensaje}")
+                                 ((c or {}).get("clave"), t["id"], f"el agente no pudo en {comercio}: {res.mensaje}"))
+                    llamar_doctor(t, f"el agente no pudo facturar en {comercio}: {res.mensaje}")
                     return terminar(conn, t, worker, "manual",
-                                    "no pudimos terminar la factura en este portal; ya nos llegó el aviso para revisarlo",
+                                    f"estamos ajustando el portal de {comercio}; se factura solo en cuanto quede",
                                     captura)
 
             if res.estado == "simulado":
@@ -811,6 +816,12 @@ def al_arrancar() -> None:
                 print(f"[inicio] {n} comercio(s) nuevo(s) del catálogo", flush=True)
         except Exception as e:
             print(f"[inicio] catálogo: {e}", flush=True)
+        # Tickets que se mandaron a revisar a mano (datos.doctor_pedido = "motivo"): el doctor entra sin reintentar
+        for t in conn.execute("""select id, datos->>'doctor_pedido' motivo from tickets
+                                 where datos ? 'doctor_pedido' and not datos ? 'doctor_sesion'""").fetchall():
+            if doctor.llamar(str(t["id"]), t["motivo"] or "revisión pedida"):
+                conn.execute("update tickets set datos = datos - 'doctor_pedido' where id = %s", (t["id"],))
+                print(f"[inicio] doctor llamado para {str(t['id'])[:8]}", flush=True)
         token = os.environ.get("GITHUB_TOKEN")
         for t in conn.execute("""select id, datos->>'doctor_pr' pr from tickets where datos ? 'doctor_pr'
                                  and not datos ? 'doctor_reintentado' and estado in ('manual', 'rechazado', 'error')""").fetchall():
