@@ -92,6 +92,14 @@ sanborns:
   modo: asistido
   nota: CAPTCHA de imagen; plazo de 7 días
 
+palacio_de_hierro:
+  rfc: [PHI830429MG6]
+  alias: [palacio de hierro, el palacio de hierro, soytotalmentepalacio]
+  dominio: palaciodehierro.cfdinova.com.mx
+  receta: palacio_de_hierro
+  modo: asistido
+  nota: CAPTCHA de imagen; código de ticket de 18 dígitos; receta en borrador (emisión sin verificar)
+
 oxxo_gas:
   alias: [oxxo gas]
   modo: asistido
