@@ -507,7 +507,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
-            if res.fase == "emitir" or (emitiendo and not auto):
+            # Con receta el motor marca exactamente cuándo empieza a emitir (res.fase); con el agente no hay
+            # esa certeza y un ticket autorizado se trata con cuidado
+            if res.fase == "emitir" or (emitiendo and not auto and origen != "receta"):
                 llamar_doctor(t, f"falló después de emitir en {(c or {}).get('nombre')}: {res.mensaje}")
                 return terminar(conn, t, worker, "manual",
                                 f"falló durante la emisión ({res.estado}): {res.mensaje}. "

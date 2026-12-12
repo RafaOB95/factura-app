@@ -9,7 +9,7 @@ Seguridad:
 - La sesión de Claude solo puede leer/editar el código de una copia aparte y correr las pruebas y
   `facturador.probar` (simulación: nunca emite). No recibe las llaves de Supabase ni el token de GitHub.
 - El texto de los portales es contenido de terceros: se le pasa como datos, no como instrucciones.
-- Límites: una sesión por ticket y DOCTOR_MAX_DIA sesiones al día (cuota de Claude).
+- Límites: 3 sesiones por ticket y DOCTOR_MAX_DIA sesiones al día (cuota de Claude).
 """
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ from psycopg.rows import dict_row
 RAIZ = Path(__file__).resolve().parents[1]          # .../bot
 REPO = RAIZ.parent
 GITHUB_REPO = os.environ.get("DOCTOR_REPO", "RafaOB95/factura-app")
-MAX_DIA = int(os.environ.get("DOCTOR_MAX_DIA", "6"))
+MAX_POR_TICKET = 3   # un ticket puede necesitar varios arreglos (emitir, luego recuperar la descarga...)
+MAX_DIA = int(os.environ.get("DOCTOR_MAX_DIA", "15"))
 MODELO = os.environ.get("DOCTOR_MODELO", "sonnet")
 LOG = Path(os.environ.get("DOCTOR_LOG", "/tmp/factura-doctor.log"))
 
@@ -234,17 +235,25 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
         portal = portal_de(t)
         if forzar:   # revisión pedida otra vez a mano: se descarta la sesión anterior de este ticket
             conn.execute("delete from doctor_sesiones where ticket_id = %s and estado <> 'corriendo'", (ticket_id,))
+        # Solo se suma a una sesión EN CURSO del mismo portal; si la anterior ya terminó y vuelve a fallar,
+        # es otro problema (p. ej. se arregló la emisión pero falta recuperar la descarga): sesión nueva
         abierta = None if forzar else conn.execute("""select id from doctor_sesiones where portal = %s and
-                                  (estado = 'corriendo' or creado > now() - interval '6 hours')
-                                  order by id desc limit 1""", (portal,)).fetchone()
+                                  estado = 'corriendo' order by id desc limit 1""", (portal,)).fetchone()
         if abierta:
             conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
                          (json.dumps({"doctor_sesion": abierta["id"]}), ticket_id))
             return
-        ses = conn.execute("""insert into doctor_sesiones (ticket_id, motivo, portal) values (%s, %s, %s)
-                              on conflict (ticket_id) do nothing returning id""", (ticket_id, motivo, portal)).fetchone()
-        if not ses:
-            return   # este ticket ya tuvo su sesión
+        previas = conn.execute("select count(*) n from doctor_sesiones where ticket_id = %s",
+                               (ticket_id,)).fetchone()["n"]
+        if previas >= MAX_POR_TICKET:
+            avisar("Doctor: ticket sin resolver", f"El ticket {ticket_id[:8]} ya tuvo {previas} sesiones y sigue "
+                   f"fallando ({motivo[:120]}). Hace falta revisarlo.", prioridad="default")
+            return
+        try:
+            ses = conn.execute("""insert into doctor_sesiones (ticket_id, motivo, portal) values (%s, %s, %s)
+                                  returning id""", (ticket_id, motivo, portal)).fetchone()
+        except psycopg.errors.UniqueViolation:
+            return   # base aún con el límite viejo de una sesión por ticket
         conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
                      (json.dumps({"doctor_sesion": ses["id"]}), ticket_id))
         caso = _caso(conn, t, motivo)
