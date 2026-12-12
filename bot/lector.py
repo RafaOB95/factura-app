@@ -25,7 +25,7 @@ CATALOGO = {
     "cinemex":         {"rfcs": ["OCI970818KX9"], "alias": ["CINEMEX"]},
     "expo_santa_fe":   {"rfcs": ["EME951016TT4"], "alias": ["EXPO SANTA FE"]},
     "g500":            {"rfcs": [], "alias": ["G500"]},
-    "palacio_de_hierro": {"rfcs": [], "alias": ["PALACIO DE HIERRO", "SOYTOTALMENTEPALACIO", "ELPALACIODEHIERRO"]},
+    "palacio_de_hierro": {"rfcs": ["PHI830429MG6"], "alias": ["PALACIO DE HIERRO", "SOYTOTALMENTEPALACIO", "ELPALACIODEHIERRO"]},
     "oxxo":            {"rfcs": ["CCO8605231N4"], "alias": ["OXXO", "CADENA COMERCIAL OXXO"]},
     "powersphere":     {"rfcs": ["PPR110328A32"], "alias": ["POWER SPHERE", "POWERSPHERE"]},
     "rincon_angeles":  {"rfcs": ["PINO860822U29"], "alias": ["RINCON DE LOS ANGELES", "RINCONDELOSANGELES"]},
