@@ -233,7 +233,12 @@ function vNuevo() {
   const opciones = comercios.map(c => `<option value="${c.clave}">${esc(c.nombre)}</option>`).join("");
   return `
     ${foto ? (foto.pdf ? `<div class="caja"><b>📄 ${esc(foto.nombre)}</b></div>` : `<img class="foto-mini" src="${foto.url}" alt="Foto del ticket">`)
-        + `<button class="btn full" data-otra>Cambiar</button>`
+        + (foto.calidad?.problemas?.length && !foto.aceptada
+            ? `<div class="caja aviso"><p><b>La foto ${esc(foto.calidad.problemas.join(" y "))}.</b> Podríamos leer mal un número y el portal rechazaría el ticket.</p>
+                 <p class="mini">Tip: ticket plano, buena luz sin reflejos y el celular quieto, sin acercarte de más.</p>
+                 <div class="dos"><label class="btn prim" for="inFoto">Tomar otra<input id="inFoto" type="file" accept="image/*" capture="environment" hidden></label>
+                 <button class="btn" data-usar-asi>Usar así</button></div></div>`
+            : `<button class="btn full" data-otra>Cambiar</button>`)
       : `<label class="subir" for="inFoto">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
           <b style="color:var(--ink)">Tomar foto del ticket</b>
@@ -527,6 +532,40 @@ async function reducir(file, lado = 1800, calidad = 0.82) {
   return await new Promise(r => cv.toBlob(r, "image/jpeg", calidad));
 }
 
+/* ------------------------------------------------------------------ calidad de la foto (al momento, en el celular) */
+// Nitidez: percentil 99.5 del laplaciano en la zona clara (el papel), con la foto a 800 px de lado mayor.
+// Calibrado en Chromium con un ticket real (Palacio, 12/dic) desenfocado a propósito: nítida 284; 0.5 px 111;
+// 0.75 px 58 (todavía legible); 1 px 36 (letra chica casi ilegible); 1.5 px 17. Umbral 40.
+async function revisarFoto(file) {
+  try {
+    const img = await createImageBitmap(file);
+    const problemas = [];
+    if (Math.min(img.width, img.height) < 600) problemas.push("tiene poca resolución");
+    const k = Math.min(1, 800 / Math.max(img.width, img.height));
+    const w = Math.max(3, Math.round(img.width * k)), h = Math.max(3, Math.round(img.height * k));
+    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+    const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(img, 0, 0, w, h);
+    const px = cx.getImageData(0, 0, w, h).data;
+    const g = new Float32Array(w * h);
+    let suma = 0;
+    for (let i = 0; i < w * h; i++) { g[i] = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2]; suma += g[i]; }
+    const lap = [], todo = [];
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const v = Math.abs(g[i - w] + g[i + w] + g[i - 1] + g[i + 1] - 4 * g[i]);
+      todo.push(v); if (g[i] > 150) lap.push(v);
+    }
+    const base = lap.length > todo.length * 0.05 ? lap : todo;   // si casi no hay papel claro, toda la imagen
+    base.sort((a, b) => a - b);
+    const nitidez = base[Math.floor(base.length * 0.995)] || 0;
+    if (nitidez < 40) problemas.push("se ve borrosa");
+    if (suma / (w * h) < 60) problemas.push("está muy oscura");
+    return { nitidez: Math.round(nitidez), problemas };
+  } catch (_) {
+    return { nitidez: null, problemas: [] };   // si el navegador no puede analizarla, no se estorba
+  }
+}
+
 /* ------------------------------------------------------------------ acciones */
 document.addEventListener("submit", async ev => {
   ev.preventDefault();
@@ -583,17 +622,24 @@ async function subirVarios(archivos) {
   if (!perfil) return toast("Primero llena tu perfil fiscal.");
   if (archivos.length > 20) { toast("Máximo 20 a la vez: subo los primeros 20."); archivos = archivos.slice(0, 20); }
   vista = "tickets"; abierto = null; pintar();
-  let ok = 0; const fallas = [];
+  let ok = 0; const fallas = [], dudosas = [];
   for (const [i, f] of archivos.entries()) {
     toast(`Subiendo ${i + 1} de ${archivos.length}…`);
     try {
-      tickets.unshift(await crearTicket(await prepararArchivo(f), { capturado_por: "foto" }, null)); ok++; pintar();
+      const datos = { capturado_por: "foto" };
+      if (!/pdf/i.test(f.type) && !/\.pdf$/i.test(f.name)) {
+        const q = await revisarFoto(f);
+        if (q.nitidez != null) datos.foto_nitidez = q.nitidez;
+        if (q.problemas.length) dudosas.push(f.name);
+      }
+      tickets.unshift(await crearTicket(await prepararArchivo(f), datos, null)); ok++; pintar();
     } catch (e) {
       fallas.push(`${f.name}: ${/un_ticket_usuario/.test(e.message) ? "ya lo habías subido" : e.message}`);
     }
   }
-  toast(fallas.length ? `Subí ${ok} de ${archivos.length}. No se pudieron: ${fallas.join("; ")}`
-                      : `Listo: ${ok} tickets enviados. Los leemos y facturamos solos.`);
+  toast((fallas.length ? `Subí ${ok} de ${archivos.length}. No se pudieron: ${fallas.join("; ")}`
+                       : `Listo: ${ok} tickets enviados. Los leemos y facturamos solos.`)
+        + (dudosas.length ? ` Ojo: ${dudosas.length === 1 ? "una foto se ve" : dudosas.length + " fotos se ven"} borrosa(s) u oscura(s) (${dudosas.join(", ")}); si el portal la rechaza, tómale otra.` : ""));
 }
 
 async function enviarTicket() {
@@ -601,6 +647,7 @@ async function enviarTicket() {
   const clave = $("tCom").value;
   const c = comercios.find(x => x.clave === clave);
   const datos = { capturado_por: c ? "usuario" : "foto" };
+  if (foto.calidad?.nitidez != null) datos.foto_nitidez = foto.calidad.nitidez;
   if ($("tPago").value) datos.forma_pago_sat = $("tPago").value;
   if (c) { datos.comercio = c.nombre; if (c.rfcs?.[0]) datos.rfc_emisor = c.rfcs[0]; }
   if ($("tFecha").value) datos.fecha = $("tFecha").value;
@@ -626,8 +673,8 @@ document.addEventListener("change", async ev => {
       if (f.size > 10e6) return toast("El PDF pesa demasiado (máximo 10 MB).");
       foto = { blob: f, pdf: true, nombre: f.name };
     } else {
-      const blob = await reducir(f);
-      foto = { blob, url: URL.createObjectURL(blob) };
+      const [blob, calidad] = await Promise.all([reducir(f), revisarFoto(f)]);
+      foto = { blob, url: URL.createObjectURL(blob), calidad };
     }
     const guardado = leerFormTicket(); pintar(); restaurarFormTicket(guardado);
   }
@@ -663,6 +710,7 @@ document.addEventListener("click", async ev => {
     if (id) { abierto = id; return pintarHoja(); }
   }
   if ("cerrar" in el.dataset) { abierto = null; firmaHoja = ""; return pintar(); }
+  if ("usarAsi" in el.dataset && foto) { foto.aceptada = true; const g = leerFormTicket(); pintar(); return restaurarFormTicket(g); }
   if ("otra" in el.dataset) { const g = leerFormTicket(); foto = null; pintar(); return restaurarFormTicket(g); }
   if (el.dataset.bajar !== undefined) {
     ev.preventDefault(); if (!el.dataset.bajar) return toast("Ese archivo no está disponible.");
