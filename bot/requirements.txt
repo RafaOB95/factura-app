@@ -8,3 +8,4 @@ anthropic>=0.40
 pypdf>=4.0
 pypdfium2>=4.0
 pytest>=8.0
+pywebpush>=2.0

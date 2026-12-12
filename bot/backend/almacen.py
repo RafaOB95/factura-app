@@ -24,6 +24,10 @@ class AlmacenLocal:
     def bajar(self, ruta: str) -> bytes:
         return (self.raiz / ruta).read_bytes()
 
+    def borrar(self, rutas: list[str]) -> None:
+        for r in rutas:
+            (self.raiz / r).unlink(missing_ok=True)
+
 
 class AlmacenSupabase:
     """Usa la API REST de Storage con la service key (solo en el servidor, nunca en la app)."""
@@ -44,6 +48,17 @@ class AlmacenSupabase:
         r = self.http.get(f"{self.url}/{ruta}")
         r.raise_for_status()
         return r.content
+
+    def borrar(self, rutas: list[str]) -> None:
+        """Borra de verdad (Storage), agrupando por bucket: la ruta empieza con el bucket (tickets/...)."""
+        por_bucket: dict[str, list[str]] = {}
+        for r in rutas:
+            bucket, _, resto = r.partition("/")
+            por_bucket.setdefault(bucket, []).append(resto)
+        for bucket, nombres in por_bucket.items():
+            for i in range(0, len(nombres), 100):
+                r = self.http.request("DELETE", f"{self.url}/{bucket}", json={"prefixes": nombres[i:i + 100]})
+                r.raise_for_status()
 
 
 def desde_entorno():
