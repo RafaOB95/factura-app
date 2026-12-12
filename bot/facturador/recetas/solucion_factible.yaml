@@ -39,9 +39,12 @@ emitir:
   - esperar_texto: ["Se ha creado la factura", "Ha ocurrido un error"]
   - error_si_texto: ["Ha ocurrido un error[^.]*"]
   - leer: {folio: "folio (\\d+) y serie (\\w+)"}
+  # Verificado el 2026-12-12: el href es relativo ("outside/ajax/getPdf.jsp?...") y resuelto contra /m/ da 404;
+  # la ruta buena es /{slug}/outside/... (el navegador sí inicia la descarga). Por eso se descarga con clic,
+  # no leyendo el href. Enlaces: #aPdf y #aXml (mismos ids en la pantalla "Descargar factura").
   - descargar:
-      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "a[title='Descargar PDF']", modo: enlace}
-      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "a[title='Descargar XML']", modo: enlace}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#aPdf", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "#aXml", modo: clic}
   # Envío por correo desde el portal (solo si el perfil tiene correo)
   - llenar: {"xpath=//*[starts-with(normalize-space(text()),'e-mail')]/following::input[1]": "{perfil.correo}"}
     si: perfil.correo
