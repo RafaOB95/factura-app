@@ -216,7 +216,7 @@ def test_video_real(tmp_path):
 def test_ticket_largo_por_partes(tmp_path, video_largo):
     fin = correr_escaner(tmp_path, video_largo, espera_ms=40000)
     assert fin.get("png"), fin
-    assert any("partes" in m for m in fin["mensajes"]), fin["mensajes"]
+    assert any("Ticket largo" in m for m in fin["mensajes"]), fin["mensajes"]
     assert 2 <= len(fin["partes"]) <= 4, len(fin["partes"])
     import base64
     import io

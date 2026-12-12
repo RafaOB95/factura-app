@@ -134,7 +134,7 @@
     if (toca(b.izq) || toca(b.der)) return "Aléjate un poco: que se vean los dos lados";
     if (anchoVideo < minimo) return "Acércate más";
     if (indice === 0 && toca(b.arriba)) return "Sube: que se vea el principio del ticket";
-    if (indice > 0 && !toca(b.arriba)) return "Baja a la siguiente parte";
+    if (indice > 0 && !toca(b.arriba)) return "Baja a la siguiente foto";
     return null;
   }
 
@@ -215,7 +215,6 @@
       <div class="esc-botones">
         <button type="button" class="btn" data-esc="cancelar">Cancelar</button>
         <button type="button" class="esc-disparo" data-esc="disparar" aria-label="Tomar foto ya"></button>
-        <button type="button" class="btn" data-esc="sistema">Cámara normal</button>
         <button type="button" class="btn" data-esc="terminar" hidden>Ya terminé</button>
       </div>`;
     document.body.appendChild(d);
@@ -232,8 +231,16 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: false,
         video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 3840 }, resizeMode: { ideal: "none" } } });
     } catch (e) {
-      capa.remove();
-      return { sistema: true, error: e.name };
+      msg.textContent = e.name === "NotAllowedError"
+        ? "No nos diste permiso para la cámara." : "No pudimos abrir la cámara.";
+      capa.querySelector(".esc-botones").innerHTML = `
+        <button type="button" class="btn" data-esc="cancelar">Cancelar</button>
+        <button type="button" class="btn prim" data-esc="sistema">Tomar la foto con la cámara del celular</button>`;
+      return await new Promise(resolve => capa.addEventListener("click", ev => {
+        const b = ev.target.closest("[data-esc]"); if (!b) return;
+        if (b.dataset.esc === "sistema") document.getElementById("inFoto")?.click();
+        capa.remove(); resolve(null);
+      }));
     }
     video.srcObject = stream;
     await video.play().catch(() => {});
@@ -241,22 +248,21 @@
 
     const peq = document.createElement("canvas"), pctx = peq.getContext("2d", { willReadFrequently: true });
     let ultimo = null, quietos = 0, terminado = false, cuadro = 0, nitidezActual = 0;
-    let modoPartes = false, partes = [], huellaAnterior = null, ultimaG = null, pausaHasta = 0;
+    let modoPartes = false, partes = [], huellaAnterior = null, ultimaG = null, pausaHasta = 0, total = null;
     const sombra = capa.querySelector(".esc-sombra"), cuenta = capa.querySelector(".esc-cuenta");
     const minimo = () => Math.min(ANCHO_LEGIBLE, 0.8 * Math.min(video.videoWidth, video.videoHeight));
 
-    function entrarPartes() {
-      modoPartes = true; quietos = 0;
+    function entrarPartes(estimadas = null) {
+      modoPartes = true; quietos = 0; total = estimadas;
       capa.classList.add("esc-partes");
-      capa.querySelector('[data-esc="sistema"]').hidden = true;
       guia();
     }
     function guia() {
       sombra.hidden = false;
       sombra.className = "esc-sombra " + (partes.length ? "esc-sombra-arriba" : "esc-sombra-abajo");
-      sombra.textContent = partes.length ? "aquí, un poco de lo anterior" : "esta parte va después";
+      sombra.textContent = partes.length ? "aquí, un poco de lo anterior" : "esto va en la siguiente foto";
       cuenta.hidden = false;
-      cuenta.textContent = `Ticket largo · parte ${partes.length + 1}`;
+      cuenta.textContent = `Foto ${partes.length + 1}${total ? " de " + Math.max(total, partes.length + 1) : ""}`;
       capa.querySelector('[data-esc="terminar"]').hidden = !partes.length;
     }
 
@@ -340,22 +346,28 @@
             // Se sale por arriba o por abajo pero no por los lados: un ticket corto así de cerca ya tocaría los
             // lados, así que si lo que se ve es alargado, el ticket es largo → por partes
             const m = medidas(d.esquinas);
-            if (m.alto / m.ancho > LARGO) { entrarPartes(); aviso = null; }
+            if (m.alto / m.ancho > LARGO) { entrarPartes(); aviso = null; }   // aún no se sabe en cuántas
           }
           if (!aviso && !modoPartes) {
             // Cabe completo: ¿con letra legible? Si no, y es alargado, se toma por partes
             const m = medidas(d.esquinas), anchoVideo = m.ancho * s;
             if (anchoVideo < minimo()) {
-              if (m.alto / m.ancho > LARGO) { entrarPartes(); aviso = "Ticket largo: lo tomamos en partes. Acércate a la parte de arriba"; }
+              if (m.alto / m.ancho > LARGO) {
+                // Para que la letra se lea, el ticket debe verse (minimo / ancho) veces más grande; cada foto
+                // aprovecha ~80% del alto (lo demás es el traslape con la anterior)
+                const n = Math.min(MAX_PARTES, Math.max(2, Math.ceil(m.alto * s * (minimo() / anchoVideo) / (0.8 * vh))));
+                entrarPartes(n);
+                aviso = `Ticket largo: lo tomamos en ${n} fotos. Acércate a la parte de arriba`;
+              }
               else aviso = "Acércate";
             }
           }
         }
         if (modoPartes && aviso === null) {
           aviso = diagnosticoParte(d, partes.length, d.esquinas ? medidas(d.esquinas).ancho * s : 0, minimo());
-          if (!aviso && Date.now() < pausaHasta) aviso = `Parte ${partes.length} lista. Baja a la siguiente`;
+          if (!aviso && Date.now() < pausaHasta) aviso = `Foto ${partes.length} lista. Baja a la siguiente`;
           if (!aviso && huellaAnterior && diferencia(huella(g, w, h, d.esquinas), huellaAnterior) < 12)
-            aviso = `Parte ${partes.length} lista. Baja a la siguiente`;
+            aviso = `Foto ${partes.length} lista. Baja a la siguiente`;
         }
         poligono.setAttribute("points", d.esquinas ? d.esquinas.map(p => p.join(",")).join(" ") : "");
         if (!aviso) {
@@ -370,7 +382,7 @@
           if (quietos < 2) aviso = "No te muevas…";
           else if (nitidezActual < NITIDO) aviso = "Enfocando… no te muevas";
           else if (quietos >= (modoPartes ? 3 : QUIETO)) {
-            if (modoPartes) { tomarParte(d.esquinas, g); aviso = terminado ? "¡Listo!" : `Parte ${partes.length} lista. Baja a la siguiente`; }
+            if (modoPartes) { tomarParte(d.esquinas, g); aviso = terminado ? "¡Listo!" : `Foto ${partes.length} lista. Baja a la siguiente`; }
             else {
               capa.classList.add("esc-listo"); msg.textContent = "¡Listo!";
               return fin(capturar(d.esquinas), { nitidez: Math.round(nitidezActual) });
