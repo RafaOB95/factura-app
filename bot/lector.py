@@ -282,6 +282,9 @@ POR_COMERCIO = {
     "palacio_de_hierro": campos_palacio,
 }
 
+# Campos que vienen en el código de barras del ticket (con su número de dígitos)
+BARRAS_POR_COMERCIO = {"palacio_de_hierro": {"codigo_facturacion": 18}}
+
 # Qué campos necesita cada portal para facturar (si falta alguno, se pide al usuario)
 REQUERIDOS = {
     "oxxo": ["folio", "id_venta"], "alsea": ["folio", "sucursal_codigo"], "walmart": ["tc", "tr"],
@@ -374,10 +377,71 @@ def leer_bytes(datos: bytes, hoy: date | None = None) -> dict:
         return leer(f.name, hoy)
 
 
+# ------------------------------------------------------------------ códigos de barras
+def codigos_de_barras(ruta: str) -> list[str]:
+    """Lo que dicen los códigos de barras del ticket. Es exacto, a diferencia del número impreso abajo (letra
+    diminuta que el OCR lee mal: en Palacio de Hierro perdía un dígito). Si zxing-cpp no está, no hay códigos."""
+    try:
+        import zxingcpp
+    except ImportError:
+        return []
+    img = ImageOps.exif_transpose(Image.open(ruta)).convert("L")
+    vistos: list[str] = []
+    # Tal cual, y ampliada si es chica (las barras finas se pierden al reducir la foto)
+    intentos = [img] + ([img.resize((img.width * 2, img.height * 2))] if max(img.size) < 2500 else [])
+    for im in intentos:
+        for b in zxingcpp.read_barcodes(im):
+            t = (b.text or "").strip()
+            if t and t not in vistos:
+                vistos.append(t)
+        if vistos:
+            break
+    return vistos
+
+
+def _edicion(a: str, b: str) -> int:
+    """Cambios de un carácter (cambiar, quitar o poner) para pasar de a a b: un dígito perdido cuenta 1."""
+    previa = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        actual = [i]
+        for j, y in enumerate(b, 1):
+            actual.append(min(previa[j] + 1, actual[j - 1] + 1, previa[j - 1] + (x != y)))
+        previa = actual
+    return previa[-1]
+
+
+def corregir_con_barras(datos: dict, barras: list[str]) -> dict:
+    """Si un número leído por OCR es casi igual a un código de barras (1-2 dígitos mal o de menos), manda el código."""
+    numeros = [b for b in barras if b.isdigit() and len(b) >= 6]
+    if not numeros:
+        return datos
+    for campo in ("folio", "folio_largo", "codigo_facturacion", "id_venta", "tc", "tr"):
+        v = re.sub(r"\s", "", str(datos.get(campo) or ""))
+        if not v:
+            continue
+        for b in numeros:
+            if b != v and abs(len(b) - len(v)) <= 2 and _edicion(b, v) <= 2:
+                datos.setdefault("corregido_por_barras", {})[campo] = v
+                datos[campo] = b
+                break
+    return datos
+
+
 def leer(ruta: str, hoy: date | None = None) -> dict:
     renglones = ocr(ruta)
     datos = leer_texto(renglones, hoy)
     datos["_texto"] = renglones
+    barras = codigos_de_barras(ruta)
+    if barras:
+        datos["codigos_barras"] = barras
+        # Campos que el comercio toma del código de barras y que el OCR no sacó (p. ej. Palacio: 18 dígitos)
+        for campo, largo in BARRAS_POR_COMERCIO.get(datos.get("comercio_clave"), {}).items():
+            exacto = next((b for b in barras if b.isdigit() and len(b) == largo), None)
+            if exacto:
+                datos[campo] = exacto
+                if campo in datos.get("faltan", []):
+                    datos["faltan"].remove(campo)
+        corregir_con_barras(datos, barras)
     return datos
 
 
