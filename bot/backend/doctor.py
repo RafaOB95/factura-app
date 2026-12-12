@@ -151,12 +151,16 @@ def relevo_captcha(puente: Path, t: dict, alto) -> None:
                 limite = time.time() + 600
                 respuesta = None
                 while time.time() < limite and not alto.is_set():
-                    f = c.execute("select captcha_respuesta from tickets where id = %s", (t["id"],)).fetchone()
+                    f = c.execute("select captcha_respuesta, captcha_accion from tickets where id = %s",
+                                  (t["id"],)).fetchone()
                     if f and f["captcha_respuesta"]:
                         respuesta = f["captcha_respuesta"]
                         break
+                    if f and f["captcha_accion"]:      # "otra imagen" (o audio): se suelta para pedir una nueva
+                        break
                     time.sleep(2)
-                c.execute("update tickets set captcha_pedido = null, captcha_respuesta = null where id = %s", (t["id"],))
+                c.execute("""update tickets set captcha_pedido = null, captcha_respuesta = null, captcha_accion = null
+                             where id = %s""", (t["id"],))
             (puente / "respuesta.txt").write_text(respuesta or "", encoding="utf-8")
     hilo = threading.Thread(target=ciclo, daemon=True)
     hilo.start()
