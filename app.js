@@ -112,13 +112,17 @@ function b64aBytes(b64) {
   return Uint8Array.from(s, c => c.charCodeAt(0));
 }
 
+let llaveAvisos = null;
+const pedirLlave = () => llaveAvisos || (llaveAvisos = sb.rpc("vapid_publica").then(r => r.data || null));
+
 async function suscribirAvisos(pedirPermiso) {
   if (!pushPosible() || !usuario) return false;
   if (pedirPermiso && Notification.permission === "default") await Notification.requestPermission();
   if (Notification.permission !== "granted") return false;
-  const { data: llave } = await sb.rpc("vapid_publica");
-  if (!llave) return false;
-  const reg = await navigator.serviceWorker.ready;
+  const llave = await pedirLlave();
+  if (!llave) { llaveAvisos = null; return false; }
+  // El registro que ya existe sirve; no hace falta esperar a que se active una versión nueva de la app
+  const reg = (await navigator.serviceWorker.getRegistration()) || await navigator.serviceWorker.ready;
   let sus = await reg.pushManager.getSubscription();
   if (!sus) sus = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(llave) });
   const j = sus.toJSON();
@@ -143,6 +147,18 @@ async function abrirDesdeAviso() {
 
 /* ------------------------------------------------------------------ vistas */
 const V = $("vista");
+// Repinta sin perder lo que el usuario está escribiendo ni el desplazamiento (avisos en vivo)
+function pintarSuave() {
+  const activo = document.activeElement;
+  if (activo && activo.closest?.("#vista form") && ["INPUT", "TEXTAREA", "SELECT"].includes(activo.tagName)) {
+    if (abierto) pintarHoja();      // la hoja del ticket sí se actualiza; la vista con el formulario espera
+    return;
+  }
+  const y = window.scrollY;
+  pintar();
+  window.scrollTo(0, y);
+}
+
 function pintar() {
   const dentro = !!usuario;
   $("encabezado").hidden = !dentro; $("barra").hidden = !dentro || !perfil;
@@ -697,7 +713,7 @@ document.addEventListener("click", async ev => {
     tickets = tickets.filter(x => x !== t); abierto = null; pintar(); return toast("Ticket borrado");
   }
   if ("avisos" in el.dataset) {
-    el.disabled = true;
+    el.disabled = true; el.textContent = "Activando…";
     const ok = await suscribirAvisos(true).catch(() => false);
     pintar();
     return toast(ok ? "Listo: te avisaremos en este dispositivo." : "No se activaron los avisos.");
@@ -721,12 +737,23 @@ async function alEntrar(session) {
   if (canal) { sb.removeChannel(canal); canal = null; }
   if (!usuario) { perfil = null; tickets = []; facturas = []; return pintar(); }
   await cargar(); pintar();
+  pedirLlave();                              // lista para cuando toque «Activar avisos»
   suscribirAvisos(false).catch(() => {});   // renueva la suscripción si el permiso ya estaba dado
   abrirDesdeAviso();
   canal = sb.channel("mis-tickets")
-    .on("postgres_changes", { event: "*", schema: "public", table: "tickets", filter: `user_id=eq.${usuario.id}` }, async () => {
+    .on("postgres_changes", { event: "*", schema: "public", table: "tickets", filter: `user_id=eq.${usuario.id}` }, async (ev) => {
       const antes = new Map(tickets.map(t => [t.id, t]));
-      await cargar(); pintar();
+      const nuevo = ev.new && ev.new.id ? ev.new : null;
+      if (ev.eventType === "DELETE") tickets = tickets.filter(t => t.id !== ev.old?.id);
+      else if (nuevo && ev.eventType === "UPDATE" && antes.has(nuevo.id)) tickets = tickets.map(t => t.id === nuevo.id ? nuevo : t);
+      else if (nuevo && ev.eventType === "INSERT") tickets = [nuevo, ...tickets.filter(t => t.id !== nuevo.id)];
+      else await cargar();
+      // Las facturas solo cambian cuando un ticket termina: entonces sí se piden
+      if (nuevo?.estado === "facturado" && antes.get(nuevo.id)?.estado !== "facturado") {
+        const f = await sb.from("facturas").select("*").order("creado", { ascending: false });
+        if (!f.error) facturas = f.data || [];
+      }
+      pintarSuave();
       for (const t of tickets) {
         const a = antes.get(t.id);
         if (t.captcha_pedido && !a?.captcha_pedido) toast(`${nombreComercio(t)}: escribe el código de seguridad`);
