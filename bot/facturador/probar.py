@@ -13,7 +13,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from facturador import motor
+from facturador import motor, puente_captcha
 
 AQUI = Path(__file__).resolve().parent
 
@@ -29,9 +29,10 @@ def main() -> None:
         raise SystemExit("el caso no tiene receta: indica --receta")
     receta = motor.cargar_receta(AQUI / "recetas" / f"{nombre}.yaml")
     with tempfile.TemporaryDirectory() as tmp:
-        # emitir=False: el motor se detiene antes del bloque emitir. Sin CAPTCHA ni preguntas (no hay usuario).
+        # emitir=False: el motor se detiene antes del bloque emitir. Si hay código de seguridad, lo escribe el dueño.
         res = motor.facturar(receta, caso["ticket"], caso["perfil"], emitir=False, salida=Path(tmp),
-                             variables=caso.get("variables") or {}, permitir_borrador=True)
+                             variables=caso.get("variables") or {}, permitir_borrador=True,
+                             pedir_captcha=puente_captcha.pedir if puente_captcha.disponible() else None)
     print(json.dumps({"estado": res.estado, "mensaje": res.mensaje, "ultimo_paso": res.datos.get("ultimo_paso"),
                       "bitacora": res.bitacora[-30:], "url_final": res.datos.get("url_final")},
                      ensure_ascii=False, indent=1, default=str))

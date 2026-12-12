@@ -818,8 +818,8 @@ def al_arrancar() -> None:
             print(f"[inicio] catálogo: {e}", flush=True)
         # Tickets que se mandaron a revisar a mano (datos.doctor_pedido = "motivo"): el doctor entra sin reintentar
         for t in conn.execute("""select id, datos->>'doctor_pedido' motivo from tickets
-                                 where datos ? 'doctor_pedido' and not datos ? 'doctor_sesion'""").fetchall():
-            if doctor.llamar(str(t["id"]), t["motivo"] or "revisión pedida"):
+                                 where datos ? 'doctor_pedido'""").fetchall():
+            if doctor.llamar(str(t["id"]), t["motivo"] or "revisión pedida", forzar=True):
                 conn.execute("update tickets set datos = datos - 'doctor_pedido' where id = %s", (t["id"],))
                 print(f"[inicio] doctor llamado para {str(t['id'])[:8]}", flush=True)
         token = os.environ.get("GITHUB_TOKEN")
