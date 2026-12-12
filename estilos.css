@@ -159,6 +159,7 @@ input.mono { font-family: var(--f-mono); }
 .foto-prev { width: 100%; max-height: 260px; object-fit: contain; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .subir { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 32px 16px;
   border: 2px dashed var(--line); border-radius: 16px; background: var(--surface); color: var(--muted); cursor: pointer; }
+button.subir { width: 100%; font: inherit; color: inherit; cursor: pointer; }
 .subir svg { width: 40px; height: 40px; color: var(--accent); }
 .subir input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 
@@ -196,3 +197,18 @@ details[open] summary { margin-bottom: 6px; }
 .grupo-mes > summary .mes { text-transform: capitalize; font-weight: 600; }
 .grupo-mes > summary::after { content: "▾"; margin-left: 8px; opacity: .5; }
 .grupo-mes:not([open]) > summary::after { content: "▸"; }
+
+/* Escáner de tickets (escaner.js) */
+.escaner { position: fixed; inset: 0; z-index: 50; background: #000; display: flex; flex-direction: column; }
+.escaner video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.escaner .esc-contorno { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.escaner polygon { fill: rgba(255,255,255,.08); stroke: #f2b544; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.escaner.esc-ok polygon { stroke: #3cb5a6; fill: rgba(60,181,166,.15); }
+.escaner.esc-listo polygon { stroke: #5cc884; fill: rgba(92,200,132,.3); }
+.escaner .esc-msg { position: absolute; top: calc(env(safe-area-inset-top) + 16px); left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,.65); color: #fff; padding: 10px 16px; border-radius: 999px; font-weight: 600; text-align: center;
+  max-width: 90%; }
+.escaner .esc-botones { position: absolute; bottom: calc(env(safe-area-inset-bottom) + 20px); left: 0; right: 0;
+  display: flex; justify-content: space-around; align-items: center; }
+.escaner .esc-botones .btn { background: rgba(0,0,0,.55); color: #fff; border-color: rgba(255,255,255,.4); }
+.escaner .esc-disparo { width: 68px; height: 68px; border-radius: 50%; border: 4px solid #fff; background: rgba(255,255,255,.25); }

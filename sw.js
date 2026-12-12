@@ -1,6 +1,6 @@
 // Guarda la "cáscara" de la app para que abra rápido; los datos siempre vienen de Supabase.
-const VERSION = "factura-v21";
-const CASCARA = ["./", "index.html", "app.js", "estilos.css", "supabase.js", "manifest.webmanifest", "icono.svg", "icono-192.png", "icono-512.png"];
+const VERSION = "factura-v22";
+const CASCARA = ["./", "index.html", "app.js", "escaner.js", "estilos.css", "supabase.js", "manifest.webmanifest", "icono.svg", "icono-192.png", "icono-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(CASCARA))); self.skipWaiting(); });
 self.addEventListener("activate", e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))));
