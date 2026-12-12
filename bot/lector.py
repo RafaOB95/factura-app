@@ -321,6 +321,25 @@ def es_pdf(datos: bytes) -> bool:
     return datos[:5] == b"%PDF-"
 
 
+def apilar(fotos: list[bytes]) -> bytes:
+    """Partes de un ticket largo (de arriba a abajo) en una sola imagen para el OCR. No se alinean: los renglones
+    repetidos entre partes no estorban al lector."""
+    import io
+    if len(fotos) == 1:
+        return fotos[0]
+    imgs = [ImageOps.exif_transpose(Image.open(io.BytesIO(f))).convert("RGB") for f in fotos]
+    ancho = max(i.width for i in imgs)
+    imgs = [i if i.width == ancho else i.resize((ancho, round(i.height * ancho / i.width))) for i in imgs]
+    junta = Image.new("RGB", (ancho, sum(i.height for i in imgs) + 20 * (len(imgs) - 1)), "white")
+    y = 0
+    for i in imgs:
+        junta.paste(i, (0, y))
+        y += i.height + 20
+    salida = io.BytesIO()
+    junta.save(salida, "JPEG", quality=90)
+    return salida.getvalue()
+
+
 def pdf_a_imagen(datos: bytes, escala: float = 2.5) -> bytes:
     """Primera página de un PDF como JPEG (para tickets escaneados o el lector de respaldo)."""
     import io

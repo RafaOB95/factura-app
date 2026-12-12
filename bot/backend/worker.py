@@ -175,6 +175,12 @@ def unir_duplicado(conn, t: dict, datos: dict, worker: str) -> str:
     return "duplicado"
 
 
+def fotos_del_ticket(almacen, t: dict) -> list[bytes]:
+    """La foto del ticket y, si es largo y se tomó en partes, las demás en orden (datos.fotos_extra)."""
+    extra = (t.get("datos") or {}).get("fotos_extra") or []
+    return [almacen.bajar(t["foto_path"])] + [almacen.bajar(r) for r in extra]
+
+
 def hay_que_leer(t: dict) -> bool:
     d = t["datos"] or {}
     # Sin datos, o la app dijo que solo mandó la foto (capturado_por = foto)
@@ -308,13 +314,17 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
     try:
         # 1. Leer la foto. Lo que el usuario escribió a mano gana sobre lo leído.
         if hay_que_leer(t):
-            foto = almacen.bajar(t["foto_path"])
+            fotos = fotos_del_ticket(almacen, t)
+            foto = fotos[0]
+            if len(fotos) > 1:   # ticket largo en partes: el OCR las lee juntas; la IA, una por una en orden
+                import lector as lector_mod
+                foto = lector_mod.apilar(fotos)
             leidos, alertas = lector(foto)
             if agente_disponible():
                 # Claude lee la foto completa: en lo importante (total, fecha, comercio, portal, pago) manda la IA,
                 # que ve el ticket entero; el OCR solo completa lo que la IA no traiga.
                 try:
-                    ia = lector_respaldo(foto)
+                    ia = lector_respaldo(fotos if len(fotos) > 1 else fotos[0])
                     # Cruce: si OCR e IA no coinciden, los valores alternativos quedan como candidatos y el
                     # motor los prueba en el portal (que valida el ticket). Ver facturador/cruce.py
                     leidos, conflictos = cruce.cruzar(leidos, ia)
@@ -605,7 +615,8 @@ def releer_si_no_existe(conn, almacen, t: dict, receta: dict | None, res, worker
     marca = {"relectura_hecha": res.mensaje[:200]}
     try:
         from facturador import lector_ia
-        leidos = lector_ia.releer(almacen.bajar(t["foto_path"]), campos, res.mensaje)
+        fotos = fotos_del_ticket(almacen, t)
+        leidos = lector_ia.releer(fotos if len(fotos) > 1 else fotos[0], campos, res.mensaje)
     except Exception as e:
         print(f"[{worker}] relectura falló: {type(e).__name__}: {str(e)[:200]}", flush=True)
         leidos = {}

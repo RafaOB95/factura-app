@@ -180,3 +180,15 @@ def test_costo_ia_por_modelo():
                                                 "total_cost_usd": 0.0123})
     fila = uso_ia.tomar()[0]
     assert (fila["entrada"], fila["salida"], fila["cache"], fila["costo"]) == (15, 3, 100, 0.0123)
+
+
+def test_apilar_partes_de_ticket_largo():
+    """Ticket largo en partes: el OCR las recibe una debajo de otra, al mismo ancho."""
+    import io
+    from PIL import Image
+    import lector
+    def jpg(w, h, color):
+        b = io.BytesIO(); Image.new("RGB", (w, h), color).save(b, "JPEG"); return b.getvalue()
+    junta = Image.open(io.BytesIO(lector.apilar([jpg(600, 1500, "white"), jpg(660, 1400, "gray")])))
+    assert junta.width == 660 and junta.height > 2800
+    assert lector.apilar([b"x"]) == b"x"
