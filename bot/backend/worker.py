@@ -24,11 +24,12 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import httpx
 import psycopg
 from psycopg.rows import dict_row
 
 from facturador import motor, agente, cruce
-from . import cfdi
+from . import cfdi, doctor
 from .almacen import desde_entorno
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -443,6 +444,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                       f"REPARADA por IA: la receta {receta.get('nombre')} falló ({falla.mensaje}) y el "
                                       f"agente terminó el ticket. Pasos: "
                                       f"{json.dumps(receta_nueva.get('pasos'), ensure_ascii=False, default=str)[:3000]}"))
+                        llamar_doctor(t, f"la receta {receta.get('nombre')} falló ({falla.mensaje}) y la IA lo resolvió: "
+                                         "incorporar lo aprendido a la receta")
                     if nonlocal_auto2[0]:
                         auto = True
                     if res.fase == "emitir":
@@ -459,6 +462,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 if origen in ("agente", "reparacion") and res.fase != "emitir" and registrar_intento_ia(conn, t, res):
                     conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
                                  ((c or {}).get("clave"), t["id"], f"el agente falló dos veces igual: {res.mensaje}"))
+                    llamar_doctor(t, f"el agente falló dos veces igual en {(c or {}).get('nombre') or t['datos'].get('comercio')}: {res.mensaje}")
                     return terminar(conn, t, worker, "manual",
                                     "no pudimos terminar la factura en este portal; ya nos llegó el aviso para revisarlo",
                                     captura)
@@ -475,6 +479,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
             if res.fase == "emitir" or (emitiendo and not auto):
+                llamar_doctor(t, f"falló después de emitir en {(c or {}).get('nombre')}: {res.mensaje}")
                 return terminar(conn, t, worker, "manual",
                                 f"falló durante la emisión ({res.estado}): {res.mensaje}. "
                                 "Revisar en el portal si la factura se generó.", captura)
@@ -493,6 +498,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
                                  ((c or {}).get("clave"), t["id"], "ya facturado en el portal pero sin XML/PDF en la app: "
                                   + (res.mensaje or "")))
+                    llamar_doctor(t, f"ya facturado en {(c or {}).get('nombre')} pero no se pudo bajar el XML/PDF")
                     return terminar(conn, t, worker, "manual",
                                     "el portal dice que este ticket ya está facturado; estamos recuperando tu XML y PDF",
                                     captura)
@@ -513,6 +519,12 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
         return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
+
+
+def llamar_doctor(t: dict, motivo: str) -> None:
+    """El bot no pudo solo: abre en ese momento una sesión de Claude Code que investiga y deja un PR."""
+    if doctor.llamar(str(t["id"]), motivo):
+        print(f"[doctor] llamado para {str(t['id'])[:8]}: {motivo}", flush=True)
 
 
 def diagnosticar(conn, t: dict, c: dict | None, res, origen: str, receta: dict | None = None) -> None:
@@ -627,6 +639,7 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
 
     if problemas:
         marcar_portal(conn, comercio, t, ok=False, mensaje="factura emitida que no cuadra: " + "; ".join(problemas))
+        llamar_doctor(t, f"factura emitida en {(comercio or {}).get('nombre')} que no cuadra: " + "; ".join(problemas))
         return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas)
                         + ". Revisa con el comercio si se puede cancelar y volver a facturar.")
     marcar_portal(conn, comercio, t, ok=True)
@@ -723,6 +736,7 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
         pass
     if problemas:
         marcar_portal(conn, comercio, t, ok=False, mensaje="factura emitida que no cuadra: " + "; ".join(problemas))
+        llamar_doctor(t, f"factura emitida en {(comercio or {}).get('nombre')} que no cuadra: " + "; ".join(problemas))
         return terminar(conn, t, worker, "manual", "factura emitida pero no cuadra: " + "; ".join(problemas)
                         + ". Revisa con el comercio si se puede cancelar y volver a facturar.")
     marcar_portal(conn, comercio, t, ok=True)
@@ -775,6 +789,43 @@ def ciclo(pausa: float, una_vez: bool = False) -> None:
             time.sleep(pausa)
 
 
+def al_arrancar() -> None:
+    """Después de una actualización: comercios nuevos del catálogo y tickets que esperaban una corrección."""
+    from .sembrar_comercios import agregar_nuevos
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
+        try:
+            n = agregar_nuevos(conn)
+            if n:
+                print(f"[inicio] {n} comercio(s) nuevo(s) del catálogo", flush=True)
+        except Exception as e:
+            print(f"[inicio] catálogo: {e}", flush=True)
+        token = os.environ.get("GITHUB_TOKEN")
+        for t in conn.execute("""select id, datos->>'doctor_pr' pr from tickets where datos ? 'doctor_pr'
+                                 and not datos ? 'doctor_reintentado' and estado in ('manual', 'rechazado', 'error')""").fetchall():
+            try:
+                numero = t["pr"].rstrip("/").rsplit("/", 1)[-1]
+                r = httpx.get(f"https://api.github.com/repos/{doctor.GITHUB_REPO}/pulls/{numero}",
+                              headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=15)
+                if r.status_code == 200 and r.json().get("merged"):
+                    conn.execute("select set_config('app.quien', 'sistema:doctor', false)")
+                    conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                                    autorizado_en = null, mensaje = 'reintentando con la corrección',
+                                    datos = datos || '{"doctor_reintentado": true}'::jsonb where id = %s""", (t["id"],))
+                    print(f"[inicio] ticket {str(t['id'])[:8]}: su corrección ya se mezcló, se reintenta", flush=True)
+            except Exception as e:
+                print(f"[inicio] PR del doctor: {e}", flush=True)
+
+
+def latido() -> None:
+    """Señal de vida: si deja de llegar, Supabase avisa al celular (ver sql/2026-12-11_doctor.sql)."""
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+            conn.execute("insert into latidos (host, visto) values (%s, now()) "
+                         "on conflict (host) do update set visto = now()", (socket.gethostname(),))
+    except Exception as e:
+        print(f"[latido] {e}", flush=True)
+
+
 def liberar_huerfanos() -> None:
     """Al arrancar: los tickets que este servidor tenía a medias (reinicio) vuelven a la cola de inmediato.
     Los que ya estaban autorizados para emitir NO: tomar_trabajo los manda a revisión (pudo emitirse)."""
@@ -803,8 +854,10 @@ def main():
     import multiprocessing as mp
     import sys
     liberar_huerfanos()
+    al_arrancar()
     hijos: list = []
     proxima_revision = time.time() + 60
+    proximo_latido = 0.0
     while True:
         # Si un trabajador muere (p. ej. Chromium se cae), se levanta otro; la cola nunca se queda sola
         hijos = [h for h in hijos if h.is_alive()]
@@ -813,6 +866,9 @@ def main():
             h.start()
             hijos.append(h)
             print(f"[inicio] trabajador {h.pid} arrancó ({len(hijos)}/{args.procesos})", flush=True)
+        if time.time() >= proximo_latido:
+            latido()
+            proximo_latido = time.time() + 60
         if time.time() >= proxima_revision:
             proxima_revision = time.time() + 300
             if hay_version_nueva() and sin_trabajo_en_curso():
@@ -848,6 +904,8 @@ def sin_trabajo_en_curso() -> bool:
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         n = conn.execute("select count(*) from tickets where estado = 'procesando' and tomado_hasta > now() "
                          "and tomado_por like %s", (socket.gethostname() + "-%",)).fetchone()[0]
+        if doctor.corriendo(conn):
+            return False   # no cortar una sesión del doctor a la mitad
     return n == 0
 
 
