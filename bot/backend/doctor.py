@@ -54,6 +54,7 @@ Material:
 - Corre los comandos tal cual, desde la carpeta en la que ya estás (bot/): sin `cd`, sin `&&`, sin tuberías,
   sin `echo`. Solo se permiten `python -m pytest`, `python -m facturador.probar` y `python -m facturador.explorar`;
   cualquier otro comando se bloquea. Valida los YAML corriendo `probar`.
+- Los archivos de trabajo (borradores de pasos, notas) van en `.doctor/`, nunca sueltos en bot/.
 - Nunca intentes emitir una factura ni hacer clic en el botón que la genera.
 - Corre `python -m pytest pruebas -q` antes de terminar: deben pasar.
 
@@ -302,11 +303,18 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                 estado = "pruebas_fallan"
                 resumen += "\n\n(No subí el cambio: las pruebas fallan.)\n" + prueba.stdout[-800:]
             else:
+                # Borradores sueltos que haya dejado en bot/ (no forman parte del arreglo)
+                for f in _git(repo, "ls-files", "--others", "--exclude-standard").splitlines():
+                    if f.startswith("bot/") and f.count("/") == 1:
+                        (repo / f).unlink(missing_ok=True)
                 _git(repo, "add", "-A")
                 archivos = _git(repo, "diff", "--cached", "--name-only").splitlines()
                 _git(repo, "-c", "user.name=Doctor del bot", "-c", "user.email=doctor@factura.local",
                      "commit", "-q", "-m", f"Doctor: {motivo[:60]}")
                 url = f"https://x-access-token:{os.environ['GITHUB_TOKEN']}@github.com/{GITHUB_REPO}.git"
+                # El clon sale de /opt/factura, que puede ser superficial: GitHub rechaza ramas de un clon así
+                if _git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+                    _git(repo, "fetch", "-q", "--unshallow", url, "main")
                 _git(repo, "push", "-q", url, rama)
                 pr = _crear_pr(rama, f"Doctor: {motivo[:70]}",
                                f"Sesión automática del doctor por el ticket `{ticket_id}`.\n\n**Motivo:** {motivo}\n\n"

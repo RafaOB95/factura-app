@@ -261,8 +261,9 @@ def campos_toks(t, r):
 
 
 def campos_palacio(t, r):
-    # El "Código de Ticket" del portal es el número de 17 dígitos del pie (bajo los datos de la tarjeta)
-    return {"codigo_facturacion": _primero([r"(?<!\d)(\d{17})(?!\d)"], t)}
+    # El "Código de Ticket" del portal es el número de 18 dígitos del pie (bajo los datos de la tarjeta).
+    # Si el OCR pierde un dígito no se adivina: queda vacío y la app se lo pide al usuario.
+    return {"codigo_facturacion": _primero([r"(?<!\d)(\d{18})(?!\d)"], t)}
 
 
 def campos_rincon(t, r):
