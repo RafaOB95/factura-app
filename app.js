@@ -842,4 +842,17 @@ async function alEntrar(session) {
 sb.auth.onAuthStateChange((_e, session) => { if ((session?.user?.id || null) !== (usuario?.id || null)) alEntrar(session); });
 sb.auth.getSession().then(({ data }) => alEntrar(data.session));
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+if ("serviceWorker" in navigator) {
+  const habia = !!navigator.serviceWorker.controller;   // la primera visita no cuenta como "versión nueva"
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    // La app instalada puede quedarse días abierta: al volver a ella se busca versión nueva
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+  }).catch(() => {});
+  let recargando = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!habia || recargando) return;
+    // Versión nueva lista: se aplica sola, salvo que estés escaneando o con una foto sin enviar
+    if (document.querySelector(".escaner") || foto) return toast("Hay una versión nueva; se aplica la próxima vez que abras la app.");
+    recargando = true; location.reload();
+  });
+}
