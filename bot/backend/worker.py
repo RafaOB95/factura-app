@@ -533,6 +533,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     return terminar(conn, t, worker, "manual",
                                     "el portal dice que este ticket ya está facturado; estamos recuperando tu XML y PDF",
                                     captura)
+                nuevos = releer_si_no_existe(conn, almacen, t, receta, res, worker)
+                if nuevos:
+                    return terminar(conn, t, worker, "en_cola",
+                                    "el portal no reconoció un dato; lo volvimos a leer de la foto y reintentamos")
                 return terminar(conn, t, worker, "rechazado", res.mensaje, captura)
             if res.estado == "incompleta":
                 falta_dato = "falta el dato" in res.mensaje
@@ -550,6 +554,46 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
         return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
+
+
+# El portal no encuentra el ticket o dice que un dato no es válido: casi siempre es una mala lectura de la foto
+NO_EXISTE = re.compile(r"no (fue |se )?(encontr|localiz|exist)|no se encontr|no v[aá]lid|inv[aá]lid|incorrect|"
+                       r"no coincid|no corresponde|debe tener \d+|d[ií]gitos|no es correct|verifi(ca|que) (el|los|su)",
+                       re.I)
+
+
+def campos_de_receta(receta: dict | None) -> list[str]:
+    """Los datos del ticket que la receta escribe en el portal ({ticket.folio}, {ticket.codigo_facturacion}...)."""
+    if not receta:
+        return []
+    texto = json.dumps(receta.get("pasos", []), ensure_ascii=False, default=str)
+    return sorted({m for m in re.findall(r"\{\s*ticket\.([A-Za-z_]\w*)", texto)}
+                  - {"total", "fecha", "comercio", "forma_pago_sat", "portal"})
+
+
+def releer_si_no_existe(conn, almacen, t: dict, receta: dict | None, res, worker: str) -> dict:
+    """Antes de dar un ticket por rechazado: si el portal dice que no lo encuentra, se relee la foto (una vez)
+    enfocada en los números que usa el portal. Si sale un valor distinto, se corrige y se reintenta."""
+    d = t["datos"] or {}
+    if d.get("relectura_hecha") or not t.get("foto_path") or not NO_EXISTE.search(res.mensaje or ""):
+        return {}
+    campos = {k: str(d.get(k) or "") for k in campos_de_receta(receta)}
+    if not campos or not agente_disponible():
+        return {}
+    marca = {"relectura_hecha": res.mensaje[:200]}
+    try:
+        from facturador import lector_ia
+        leidos = lector_ia.releer(almacen.bajar(t["foto_path"]), campos, res.mensaje)
+    except Exception as e:
+        print(f"[{worker}] relectura falló: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        leidos = {}
+    nuevos = {k: v for k, v in leidos.items() if v and v != campos.get(k)}
+    if nuevos:
+        marca["relectura_antes"] = {k: campos.get(k) for k in nuevos}
+        print(f"[{worker}] relectura: {marca['relectura_antes']} -> {nuevos}", flush=True)
+    conn.execute("update tickets set datos = datos || %s::jsonb, intentos = 0, proximo_intento = now() where id = %s",
+                 (json.dumps({**marca, **nuevos}, ensure_ascii=False), t["id"]))
+    return nuevos
 
 
 def receta_de(comercio) -> bool:
