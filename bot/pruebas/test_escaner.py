@@ -152,7 +152,9 @@ def test_escanea_solo_y_recorta(tmp_path, video_sintetico):
     import base64
     import io
     img = Image.open(io.BytesIO(base64.b64decode(fin["png"].split(",")[1]))).convert("L")
-    claros = sum(1 for v in img.resize((60, 140)).get_flattened_data() if hasattr(img, "get_flattened_data") else img.resize((60, 140)).getdata() if v > 150) / (60 * 140)
+    chica = img.resize((60, 140))
+    valores = list(chica.get_flattened_data() if hasattr(chica, "get_flattened_data") else chica.getdata())
+    claros = sum(1 for v in valores if v > 150) / len(valores)
     assert claros > 0.8, claros
 
 
