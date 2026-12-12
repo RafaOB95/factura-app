@@ -236,15 +236,15 @@ function vNuevo() {
         + (foto.calidad?.problemas?.length && !foto.aceptada
             ? `<div class="caja aviso"><p><b>La foto ${esc(foto.calidad.problemas.join(" y "))}.</b> Podríamos leer mal un número y el portal rechazaría el ticket.</p>
                  <p class="mini">Tip: ticket plano, buena luz sin reflejos y el celular quieto, sin acercarte de más.</p>
-                 <div class="dos"><label class="btn prim" for="inFoto">Tomar otra<input id="inFoto" type="file" accept="image/*" capture="environment" hidden></label>
+                 <div class="dos"><button class="btn prim" data-escanear>Tomar otra</button><input id="inFoto" type="file" accept="image/*" capture="environment" hidden>
                  <button class="btn" data-usar-asi>Usar así</button></div></div>`
             : `<button class="btn full" data-otra>Cambiar</button>`)
-      : `<label class="subir" for="inFoto">
+      : `<button type="button" class="subir" data-escanear>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
-          <b style="color:var(--ink)">Tomar foto del ticket</b>
-          <span class="mini">Que se vea completo, con RFC, folio y total.</span>
-          <input id="inFoto" type="file" accept="image/*" capture="environment">
-        </label>
+          <b style="color:var(--ink)">Escanear ticket</b>
+          <span class="mini">Apunta al ticket: lo detectamos y tomamos la foto solos.</span>
+        </button>
+        <input id="inFoto" type="file" accept="image/*" capture="environment" hidden>
         <label class="btn full" for="inArchivo" style="margin-top:8px">Subir fotos o PDF (puedes elegir varios)
           <input id="inArchivo" type="file" accept="image/*,application/pdf,.pdf" multiple hidden></label>`}
     <form class="caja" id="fTicket">
@@ -710,6 +710,16 @@ document.addEventListener("click", async ev => {
     if (id) { abierto = id; return pintarHoja(); }
   }
   if ("cerrar" in el.dataset) { abierto = null; firmaHoja = ""; return pintar(); }
+  if ("escanear" in el.dataset) {
+    // Sin cámara dentro de la app: la del celular, en el mismo toque (iPhone no la abre después de esperar)
+    if (!navigator.mediaDevices?.getUserMedia || !window.Escaner) return $("inFoto")?.click();
+    const r = await Escaner.abrir().catch(() => ({ sistema: true }));
+    if (!r) return;
+    if (r.sistema) return $("inFoto")?.click();   // sin cámara en la app (o el usuario la prefiere): la del celular
+    const calidad = await revisarFoto(r.blob);
+    foto = { blob: r.blob, url: URL.createObjectURL(r.blob), calidad, escaneada: true };
+    const g = leerFormTicket(); pintar(); return restaurarFormTicket(g);
+  }
   if ("usarAsi" in el.dataset && foto) { foto.aceptada = true; const g = leerFormTicket(); pintar(); return restaurarFormTicket(g); }
   if ("otra" in el.dataset) { const g = leerFormTicket(); foto = null; pintar(); return restaurarFormTicket(g); }
   if (el.dataset.bajar !== undefined) {
