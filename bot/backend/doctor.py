@@ -48,8 +48,12 @@ Material:
   receta) corre esos pasos primero y te muestra dónde quedó: así vas avanzando paso a paso por el portal.
 - Para probar una receta completa SIN EMITIR: `python -m facturador.probar .doctor/caso.json --receta <nombre>`.
 - Si el portal pide código de seguridad, usa la acción `captcha_usuario` en los pasos: el dueño lo escribe desde
-  su celular (puede tardar unos minutos; si no contesta en 5 min el paso falla). Pide como máximo 4 códigos en
-  toda la sesión. Al correr explorar/probar con código usa un timeout de 600000 ms en Bash.
+  su celular. El puente para pedírselo SIEMPRE está activo en tus sesiones (variable DOCTOR_PUENTE). Si el paso
+  del código falla, casi siempre es que el dueño no alcanzó a contestar en 10 min: vuelve a intentarlo. Pide como
+  máximo 4 códigos en toda la sesión. Al correr explorar/probar usa un timeout de 600000 ms en Bash.
+- Corre los comandos tal cual, desde la carpeta en la que ya estás (bot/): sin `cd`, sin `&&`, sin tuberías,
+  sin `echo`. Solo se permiten `python -m pytest`, `python -m facturador.probar` y `python -m facturador.explorar`;
+  cualquier otro comando se bloquea. Valida los YAML corriendo `probar`.
 - Nunca intentes emitir una factura ni hacer clic en el botón que la genera.
 - Corre `python -m pytest pruebas -q` antes de terminar: deben pasar.
 
@@ -143,8 +147,8 @@ def relevo_captcha(puente: Path, t: dict, alto) -> None:
                           (ruta, aviso or "estamos ajustando este portal: escribe el código para continuar", t["id"]))
                 avisar("El doctor necesita un código",
                        f"Para arreglar {t['datos'].get('comercio') or 'este portal'}: abre la app y escribe el código "
-                       "de la imagen (tienes 5 minutos).", APP_URL, "high")
-                limite = time.time() + 300
+                       "de la imagen (tienes 10 minutos).", APP_URL, "high")
+                limite = time.time() + 600
                 respuesta = None
                 while time.time() < limite and not alto.is_set():
                     f = c.execute("select captcha_respuesta from tickets where id = %s", (t["id"],)).fetchone()
@@ -256,6 +260,9 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")}
         if not env["PLAYWRIGHT_BROWSERS_PATH"]:
             env.pop("PLAYWRIGHT_BROWSERS_PATH")
+        # pytest hace falta para validar el arreglo; en el servidor puede no estar instalado
+        if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pytest"], capture_output=True)
         puente = bot / ".doctor" / "puente"
         env["DOCTOR_PUENTE"] = str(puente)
         import threading

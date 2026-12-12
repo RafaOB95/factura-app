@@ -25,6 +25,7 @@ CATALOGO = {
     "cinemex":         {"rfcs": ["OCI970818KX9"], "alias": ["CINEMEX"]},
     "expo_santa_fe":   {"rfcs": ["EME951016TT4"], "alias": ["EXPO SANTA FE"]},
     "g500":            {"rfcs": [], "alias": ["G500"]},
+    "palacio_de_hierro": {"rfcs": [], "alias": ["PALACIO DE HIERRO", "SOYTOTALMENTEPALACIO", "ELPALACIODEHIERRO"]},
     "oxxo":            {"rfcs": ["CCO8605231N4"], "alias": ["OXXO", "CADENA COMERCIAL OXXO"]},
     "powersphere":     {"rfcs": ["PPR110328A32"], "alias": ["POWER SPHERE", "POWERSPHERE"]},
     "rincon_angeles":  {"rfcs": ["PINO860822U29"], "alias": ["RINCON DE LOS ANGELES", "RINCONDELOSANGELES"]},
@@ -259,6 +260,11 @@ def campos_toks(t, r):
     return {"codigo_facturacion": _primero([r"DATOS\s*PARA\s*FACTURA\W*(?:TICKET\W*)?([A-Z0-9\-]{6,})", r"TICKET\s*:?\s*([0-9]{6,})"], t)}
 
 
+def campos_palacio(t, r):
+    # El "Código de Ticket" del portal es el número de 17 dígitos del pie (bajo los datos de la tarjeta)
+    return {"codigo_facturacion": _primero([r"(?<!\d)(\d{17})(?!\d)"], t)}
+
+
 def campos_rincon(t, r):
     return {"folio": _primero([r"CUENTA\s*:?\s*([A-Z0-9]{8,12})", r"F\w?L\w?O\s*:?\s*(\d{5,})"], t)}
 
@@ -272,6 +278,7 @@ POR_COMERCIO = {
     "sanborns": campos_sanborns, "chedraui": campos_chedraui, "centro_santa_fe": campos_recibo,
     "powersphere": campos_recibo, "expo_santa_fe": campos_expo, "toks": campos_toks,
     "rincon_angeles": campos_rincon, "san_pablo": campos_san_pablo, "cinemex": campos_genericos, "g500": campos_genericos,
+    "palacio_de_hierro": campos_palacio,
 }
 
 # Qué campos necesita cada portal para facturar (si falta alguno, se pide al usuario)
@@ -279,7 +286,7 @@ REQUERIDOS = {
     "oxxo": ["folio", "id_venta"], "alsea": ["folio", "sucursal_codigo"], "walmart": ["tc", "tr"],
     "tendam": ["folio"], "sanborns": ["folio"], "chedraui": ["folio_largo"], "centro_santa_fe": ["folio"],
     "powersphere": ["folio"], "expo_santa_fe": ["folio"], "toks": ["codigo_facturacion"],
-    "san_pablo": ["folio"],
+    "san_pablo": ["folio"], "palacio_de_hierro": ["codigo_facturacion"],
 }
 
 
