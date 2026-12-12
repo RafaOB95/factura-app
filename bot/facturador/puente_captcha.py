@@ -16,7 +16,7 @@ def disponible() -> bool:
     return bool(os.environ.get("DOCTOR_PUENTE"))
 
 
-def pedir(png: bytes, aviso: str | None = None, espera: int = 300, **_) -> str | None:
+def pedir(png: bytes, aviso: str | None = None, espera: int = 660, **_) -> str | None:
     d = Path(os.environ["DOCTOR_PUENTE"])
     d.mkdir(parents=True, exist_ok=True)
     (d / "respuesta.txt").unlink(missing_ok=True)
