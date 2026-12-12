@@ -47,3 +47,11 @@ def test_agente_no_repite_el_mismo_fallo():
     assert worker.registrar_intento_ia(conn, t, R()) is False      # primer fallo: se vuelve a intentar
     assert worker.registrar_intento_ia(conn, t, R()) is True       # mismo fallo otra vez: se detiene y avisa
     assert "no encontré el botón" in worker.pista_para_agente(t, None, None)
+
+
+def test_solo_las_recetas_se_aplican_solas():
+    from backend import doctor
+    assert doctor.solo_recetas(["bot/facturador/recetas/parrot.yaml", "bot/facturador/comercios.yaml"])
+    assert not doctor.solo_recetas(["bot/facturador/recetas/parrot.yaml", "bot/facturador/motor.py"])
+    assert not doctor.solo_recetas(["bot/facturador/recetas/x.py"])
+    assert not doctor.solo_recetas([])

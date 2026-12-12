@@ -16,7 +16,7 @@ const ESTADOS = {
   facturado:        { t: "Facturado",            c: "p-ok" },
   requiere_usuario: { t: "Necesita tu ayuda",    c: "p-warn" },
   rechazado:        { t: "Rechazado",            c: "p-bad" },
-  manual:           { t: "Lo facturamos a mano", c: "p-muted" },
+  manual:           { t: "Lo estamos resolviendo", c: "p-warn" },
   error:            { t: "Reintentando",         c: "p-bad" },
   vencido:          { t: "Vencido",              c: "p-muted" },
 };
