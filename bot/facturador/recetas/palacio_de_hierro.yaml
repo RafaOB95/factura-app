@@ -1,0 +1,37 @@
+# El Palacio de Hierro — portal CFDI Nova (palaciodehierro.cfdinova.com.mx/PortalFacturacionPH).
+# ASISTIDA: código de seguridad de imagen (#s1_captcha) que escribe el usuario en la app.
+# Recorrido verificado el 2026-12-12 hasta la pantalla de partidas (sin emitir):
+#  1) Código de ticket (18 dígitos, el que va al final del ticket) + RFC + Total + código de seguridad.
+#  2) Datos fiscales: el portal precarga nombre/CP/correo si el RFC ya facturó; régimen y uso son <select>.
+#  3) Partidas del ticket: se marcan todas (#s3_cbx_select_all); #s3_total debe ser el total del ticket.
+#     No hay pantalla de forma de pago. "Crear Factura" EMITE (no se probó: pantalla posterior sin verificar).
+nombre: palacio_de_hierro
+estado: borrador
+pasos:
+  - ir: https://palaciodehierro.cfdinova.com.mx/PortalFacturacionPH
+  - llenar:
+      "#s1_cod_ticket": "{ticket.codigo_facturacion}"
+      "#s1_rfc_receptor": "{perfil.rfc}"
+      "#s1_total": "{ticket.total|entero_si_cabe}"
+  - captcha_usuario: {imagen: "#s1_captcha", campo: "#s1_codigo", refrescar: "#s1_btn_refresh_captcha"}
+  - clic: "#s1_btn_siguiente"
+  - esperar_texto: ["Introduce los datos fiscales", "Régimen Fiscal"]
+  - llenar:
+      "#s2_nombre": "{perfil.nombre}"
+      "#s2_domFiscal": "{perfil.cp}"
+      "#s2_email": "{perfil.correo}"
+  - seleccionar:
+      "#s2_regimen_fiscal": "{perfil.regimen}"
+      "#s2_uso_cfdi": "{perfil.uso_cfdi}"
+  - clic: "#s2_btn_siguiente"
+  - esperar_texto: "Seleccione los productos que desea facturar"
+  - marcar: "#s3_cbx_select_all"
+  - esperar: 1
+  # El total está en un input (no en el texto de la página): debe cuadrar con el del ticket
+  - exigir_js:
+      codigo: "Math.abs(parseFloat(document.querySelector('#s3_total').value.replace(/,/g,'')) - {ticket.total}) < 0.01"
+      mensaje: "el total de las partidas del portal no cuadra con el ticket"
+
+emitir:
+  - clic: "#s1_btn_crear_facturas"
+  - esperar: 5
