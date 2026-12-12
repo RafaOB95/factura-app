@@ -942,6 +942,20 @@ def atender_pedidos_doctor(conn) -> None:
         print(f"[doctor] llamado para {str(t['id'])[:8]}", flush=True)
 
 
+def asegurar_llaves_avisos(conn) -> None:
+    """Si faltan las llaves de los avisos, se crean; si no se puede, el motivo queda en app_config
+    ('avisos_error') para verlo sin entrar al servidor."""
+    if conn.execute("select 1 from app_config where clave = 'vapid_publica'").fetchone():
+        return
+    try:
+        avisos.asegurar_llaves(conn)
+        conn.execute("delete from app_config where clave = 'avisos_error'")
+    except Exception as e:
+        conn.execute("""insert into app_config (clave, valor) values ('avisos_error', %s)
+                        on conflict (clave) do update set valor = excluded.valor""",
+                     (f"{type(e).__name__}: {str(e)[:300]}",))
+
+
 def latido() -> None:
     """Señal de vida: si deja de llegar, Supabase avisa al celular (ver sql/2026-12-11_doctor.sql).
     De paso atiende las revisiones pedidas al doctor (cada minuto, sin esperar a un reinicio)."""
@@ -950,6 +964,7 @@ def latido() -> None:
             conn.execute("insert into latidos (host, visto) values (%s, now()) "
                          "on conflict (host) do update set visto = now()", (socket.gethostname(),))
             atender_pedidos_doctor(conn)
+            asegurar_llaves_avisos(conn)
     except Exception as e:
         print(f"[latido] {e}", flush=True)
 
