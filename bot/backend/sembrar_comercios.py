@@ -54,6 +54,24 @@ def sembrar(conn) -> int:
     return len(datos)
 
 
+def agregar_nuevos(conn) -> int:
+    """Solo da de alta los comercios del catálogo que aún no existen (no toca los que ya están).
+    Así una receta nueva que llega por un PR (p. ej. del doctor) funciona sin tocar la base a mano."""
+    datos = yaml.safe_load((RAIZ / "facturador" / "comercios.yaml").read_text(encoding="utf-8"))
+    n = 0
+    for clave, c in datos.items():
+        r = conn.execute(
+            """insert into comercios (clave, nombre, rfcs, alias, receta, modo, variables, plazo, nota, dominio)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) on conflict (clave) do nothing""",
+            (clave, c.get("nombre") or NOMBRES.get(clave, clave.replace("_", " ").title()),
+             [r.upper() for r in c.get("rfc", [])], c.get("alias", []), c.get("receta"),
+             c.get("modo", "manual"), json.dumps(c.get("variables", {})),
+             json.dumps(c.get("plazo") or PLAZOS.get(clave)) if (c.get("plazo") or clave in PLAZOS) else None,
+             c.get("nota"), c.get("dominio")))
+        n += r.rowcount
+    return n
+
+
 if __name__ == "__main__":
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         print(f"{sembrar(conn)} comercios cargados")

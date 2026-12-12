@@ -3,3 +3,4 @@ __pycache__/
 
 # Reportes del monitoreo (incluyen capturas de portales)
 bot/facturador/monitoreo/reportes/
+bot/.doctor/
