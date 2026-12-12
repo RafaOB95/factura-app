@@ -496,6 +496,15 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 llamar_doctor(t, f"el candado detuvo {(c or {}).get('nombre')} antes de emitir: {res.mensaje}")
                 return terminar(conn, t, worker, "manual",
                                 res.mensaje + " Lo estamos revisando; se factura solo en cuanto quede.", captura)
+            # Falta el código de seguridad ANTES de emitir: no se generó nada, aunque el ticket ya estuviera
+            # autorizado de un intento anterior. Espera a que el usuario toque «Resolver código».
+            if res.estado == "requiere_usuario" and res.fase != "emitir":
+                fila = conn.execute("select falta_codigo from tickets where id = %s", (t["id"],)).fetchone()
+                if "no coincidió 3 veces" in (res.mensaje or "") or (fila and fila["falta_codigo"]):
+                    conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
+                    return terminar(conn, t, worker, "requiere_usuario",
+                                    "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
+                return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
             if res.fase == "emitir" or (emitiendo and not auto):
