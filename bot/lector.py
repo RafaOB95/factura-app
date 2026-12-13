@@ -270,6 +270,12 @@ def campos_rincon(t, r):
     return {"folio": _primero([r"CUENTA\s*:?\s*([A-Z0-9]{8,12})", r"F\w?L\w?O\s*:?\s*(\d{5,})"], t)}
 
 
+def campos_cinemex(t, r):
+    # "Ticket:1281666 12/12/2026" y "Complejo: SFE" (el OCR a veces lee Couplejo / Conplejo)
+    return {"folio": _primero([r"TICKET\s*:?\s*#?\s*(\d{5,})", r"F[O0][L1I]IO\s*:?\s*#?\s*(\d{5,})"], t),
+            "sucursal_codigo": _primero([r"C[O0]\w{0,2}PLEJ[O0]\s*:?\s*([A-Z]{2,5})\b"], t)}
+
+
 def campos_genericos(t, r):
     return {"folio": _primero([r"F[O0][L1I]IO\s*:?\s*#?\s*([A-Z0-9\-]{4,})", r"TICKET\s*:?\s*#?\s*([A-Z0-9\-]{5,})"], t)}
 
@@ -278,19 +284,20 @@ POR_COMERCIO = {
     "oxxo": campos_oxxo, "alsea": campos_alsea, "walmart": campos_walmart, "tendam": campos_tendam,
     "sanborns": campos_sanborns, "chedraui": campos_chedraui, "centro_santa_fe": campos_recibo,
     "powersphere": campos_recibo, "expo_santa_fe": campos_expo, "toks": campos_toks,
-    "rincon_angeles": campos_rincon, "san_pablo": campos_san_pablo, "cinemex": campos_genericos, "g500": campos_genericos,
+    "rincon_angeles": campos_rincon, "san_pablo": campos_san_pablo, "cinemex": campos_cinemex, "g500": campos_genericos,
     "palacio_de_hierro": campos_palacio,
 }
 
 # Campos que vienen en el código de barras del ticket (con su número de dígitos)
-BARRAS_POR_COMERCIO = {"palacio_de_hierro": {"codigo_facturacion": 18}}
+BARRAS_POR_COMERCIO = {"palacio_de_hierro": {"codigo_facturacion": 18},
+                       "chedraui": {"folio_largo": 20}}   # el OCR perdió un 0 del número de 20 dígitos (12/dic)
 
 # Qué campos necesita cada portal para facturar (si falta alguno, se pide al usuario)
 REQUERIDOS = {
     "oxxo": ["folio", "id_venta"], "alsea": ["folio", "sucursal_codigo"], "walmart": ["tc", "tr"],
     "tendam": ["folio"], "sanborns": ["folio"], "chedraui": ["folio_largo"], "centro_santa_fe": ["folio"],
     "powersphere": ["folio"], "expo_santa_fe": ["folio"], "toks": ["codigo_facturacion"],
-    "san_pablo": ["folio"], "palacio_de_hierro": ["codigo_facturacion"],
+    "san_pablo": ["folio"], "palacio_de_hierro": ["codigo_facturacion"], "cinemex": ["folio", "sucursal_codigo"],
 }
 
 
