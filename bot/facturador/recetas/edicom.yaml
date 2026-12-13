@@ -38,7 +38,9 @@ pasos:
 
 emitir:
   - clic: "texto=Siguiente"
-  - esperar_texto: ["Finalizado con éxito", "error"]
+  # 2026-12-13: tras "Siguiente" el portal seguía en la pantalla de verificación a los 30 s (el timbrado de Edicom
+  # puede tardar); no pude confirmar el tiempo real sin emitir, así que se espera hasta 120 s.
+  - esperar_texto: {textos: ["Finalizado con éxito", "error"], segundos: 120}
   - error_si_texto: ["error[^.]*"]
   - descargar:
       "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml.zip": {selector: "texto=Descargar fuente", modo: clic}

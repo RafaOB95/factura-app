@@ -711,8 +711,13 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         time.sleep(float(arg))
 
     elif accion == "esperar_texto":
+        # arg: texto | lista de textos | {textos: [...], segundos: N} (el timbrado puede tardar más de 30 s)
+        segundos = 30.0
+        if isinstance(arg, dict):
+            segundos = float(arg.get("segundos", 30))
+            arg = arg["textos"]
         textos = arg if isinstance(arg, list) else [arg]
-        limite = time.time() + 30
+        limite = time.time() + segundos
         while time.time() < limite:
             t = texto_pagina(page)
             if any(x in t for x in textos):
