@@ -59,6 +59,10 @@ Material:
   cualquier otro comando se bloquea. Valida los YAML corriendo `probar`.
 - Los archivos de trabajo (borradores de pasos, notas) van en `.doctor/`, nunca sueltos en bot/.
 - Nunca intentes emitir una factura ni hacer clic en el botón que la genera.
+- Si falló justo después del clic de emitir, NO concluyas "no se puede saber sin emitir": revisa sin hacer clic
+  a qué elemento apunta ese selector (el mensaje dice "el último clic fue en <tag> «texto»"; con explorar puedes
+  ver qué elementos coinciden). Si fue a un texto o párrafo y no al botón, ese es el error: corrige el selector o el
+  motor. Solo cuando el clic sí fue al botón correcto busca otras causas.
 - Corre `python -m pytest pruebas -q` antes de terminar: deben pasar.
 
 Reglas:

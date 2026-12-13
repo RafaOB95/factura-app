@@ -25,3 +25,14 @@ def test_sin_exacto_usa_el_que_lo_contiene():
         motor.localizar(page, "texto=Buscar").click()
         assert page.evaluate("document.body.dataset.ok") == "si"
         nav.close()
+
+
+def test_bitacora_dice_en_que_se_hizo_clic():
+    res = motor.Resultado(estado="", receta="prueba")
+    with sync_playwright() as p:
+        nav = p.chromium.launch()
+        page = nav.new_page()
+        page.set_content("<p>Verifique que los siguientes datos</p>")
+        motor._clic(page, "texto=Siguiente", {}, res)
+        nav.close()
+    assert any("no parece botón" in x for x in res.bitacora)
