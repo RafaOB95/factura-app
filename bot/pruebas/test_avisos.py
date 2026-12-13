@@ -53,3 +53,25 @@ def test_suscripcion_vencida_se_borra(monkeypatch):
 
 def test_sin_usuario_no_hace_nada():
     assert avisos.avisar_usuario(None, None, "x", "y") == 0
+
+
+def test_android_por_fcm(monkeypatch):
+    from backend import avisos
+    llamadas = []
+    monkeypatch.setattr(avisos, "_fcm", lambda token, *a, **k: llamadas.append(token) or True)
+    monkeypatch.setattr(avisos, "_privada", lambda conn: "llave")
+
+    class Conn:
+        def execute(self, q, args=()):
+            class R:
+                def fetchall(self_):
+                    return [("1", "fcm:TOKEN123", "fcm", "fcm")]
+            return R()
+    assert avisos.avisar_usuario(Conn(), "u", "Hola", "Prueba", "t1") == 1
+    assert llamadas == ["TOKEN123"]
+
+
+def test_fcm_sin_llave_no_manda(monkeypatch):
+    from backend import avisos
+    monkeypatch.delenv("FCM_CUENTA", raising=False)
+    assert avisos._fcm("x", "t", "c", None, None, True) is False

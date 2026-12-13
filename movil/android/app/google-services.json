@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "565187668670",
+    "project_id": "factura-19038",
+    "storage_bucket": "factura-19038.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:565187668670:android:097e5b7935ba46e9ed8cef",
+        "android_client_info": {
+          "package_name": "mx.factura.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBgWjOlkt88TcHLznSP-O1--1NrAvEt-jE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
