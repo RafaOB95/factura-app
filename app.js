@@ -64,8 +64,9 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
   "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)));
 
 /* ------------------------------------------------------------------ estado */
-let usuario = null, perfil = null, comercios = [], tickets = [], facturas = [];
-let vista = "tickets", filtro = null, abierto = null, foto = null, modoLogin = "entrar";
+let usuario = null, perfil = null, perfiles = [], comercios = [], tickets = [], facturas = [];
+let nuevoPerfil = false;   // el formulario de perfil está agregando otro RFC
+let vista = "inicio", filtro = null, abierto = null, foto = null, modoLogin = "entrar";
 const urls = {};   // caché de URLs firmadas
 
 // Las rutas en la base van como "bucket/usuario/archivo" (igual que el worker)
@@ -80,12 +81,12 @@ async function urlFirmada(ruta, { cache = true } = {}) {
 
 async function cargar() {
   const [p, c, t, f] = await Promise.all([
-    sb.from("perfiles_fiscales").select("*").eq("predeterminado", true).maybeSingle(),
+    sb.from("perfiles_fiscales").select("*").order("creado"),
     sb.from("comercios").select("clave,nombre,rfcs,modo,nota").order("nombre"),
     sb.from("tickets").select("*").order("creado", { ascending: false }),
     sb.from("facturas").select("*").order("creado", { ascending: false }),
   ]);
-  perfil = p.data; comercios = c.data || []; tickets = t.data || []; facturas = f.data || [];
+  perfiles = p.data || []; perfil = perfiles.find(x => x.predeterminado) || perfiles[0] || null; comercios = c.data || []; tickets = t.data || []; facturas = f.data || [];
 }
 
 /* ------------------------------------------------------------------ avisos al celular (Web Push) */
@@ -148,6 +149,11 @@ async function abrirDesdeAviso() {
 
 /* ------------------------------------------------------------------ vistas */
 const V = $("vista");
+// Cada RFC ve solo lo suyo
+const misTickets = () => perfil ? tickets.filter(t => !t.perfil_id || t.perfil_id === perfil.id) : tickets;
+const misFacturas = () => { const ids = new Set(misTickets().map(t => t.id)); return facturas.filter(f => ids.has(f.ticket_id)); };
+const corto = n => String(n || "").split(" ").slice(0, 1).join(" ").toLowerCase().replace(/^./, c => c.toUpperCase());
+const iniciales = n => String(n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase();
 // Repinta sin perder lo que el usuario está escribiendo ni el desplazamiento (avisos en vivo)
 function pintarSuave() {
   const activo = document.activeElement;
@@ -165,13 +171,17 @@ function pintar() {
   $("encabezado").hidden = !dentro; $("barra").hidden = !dentro || !perfil;
   if (!dentro) { V.innerHTML = vLogin(); $("capaHoja").innerHTML = ""; return; }
   if (!perfil) vista = "perfil";
-  document.querySelectorAll("nav.barra button").forEach(b => b.setAttribute("aria-current", b.dataset.ir === vista ? "page" : "false"));
-  const titulos = { tickets: ["Tickets", "Toma la foto y nosotros pedimos la factura."],
+  document.querySelectorAll("nav.barra [data-ir]").forEach(b => b.setAttribute("aria-current", b.dataset.ir === vista ? "page" : "false"));
+  $("chipPerfil").hidden = !perfil;
+  if (perfil) $("chipPerfil").innerHTML = `<span class="ini">${esc(iniciales(perfil.nombres || perfil.nombre))}</span><span class="txt">${esc(corto(perfil.nombres || perfil.nombre))} · <span class="mono">${esc(perfil.rfc)}</span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+  const titulos = { inicio: [`Hola, ${corto(perfil?.nombres || perfil?.nombre) || ""}`, ""],
+                    tickets: ["Tickets", "Toma la foto y nosotros pedimos la factura."],
                     nuevo: ["Nuevo ticket", "Foto clara, ticket completo y sin dobleces."],
                     facturas: ["Facturas", "Todas tus facturas en un solo lugar."],
-                    perfil: [perfil ? "Perfil fiscal" : "Bienvenido", perfil ? "Tal como aparece en tu constancia." : "Primero, tus datos fiscales. Solo se capturan una vez."] };
-  $("titulo").textContent = titulos[vista][0]; $("subtitulo").textContent = titulos[vista][1];
-  V.innerHTML = ({ tickets: vTickets, nuevo: vNuevo, facturas: vFacturas, perfil: vPerfil })[vista]();
+                    perfil: nuevoPerfil ? ["Otro RFC", "Para facturar también a otra persona o empresa."]
+                      : [perfil ? "Perfil fiscal" : "Bienvenido", perfil ? "Tal como aparece en tu constancia." : "Primero, tus datos fiscales. Solo se capturan una vez."] };
+  $("titulo").textContent = titulos[vista][0]; $("subtitulo").textContent = titulos[vista][1]; $("subtitulo").hidden = !titulos[vista][1];
+  V.innerHTML = ({ inicio: vInicio, tickets: vTickets, nuevo: vNuevo, facturas: vFacturas, perfil: vPerfil })[vista]();
   if (vista === "nuevo") pintarCamposComercio();
   if (abierto) pintarHoja(); else $("capaHoja").innerHTML = "";
 }
@@ -210,8 +220,42 @@ function itemTicket(t) {
   </button></li>`;
 }
 
+const IVA_FACTURA = f => f.subtotal != null && f.total != null ? Math.max(0, Number(f.total) - Number(f.subtotal)) : 0;
+function vInicio() {
+  const mes = hoyISO().slice(0, 7), ts = misTickets();
+  const delMes = ts.filter(t => t.estado === "facturado" && String(t.fecha_compra || t.datos?.fecha || t.creado).startsWith(mes));
+  const total = delMes.reduce((s, t) => s + Number(t.total ?? t.datos?.total ?? 0), 0);
+  const ids = new Set(delMes.map(t => t.id));
+  const conXml = misFacturas().filter(f => ids.has(f.ticket_id) && f.subtotal != null);
+  const iva = conXml.reduce((s, f) => s + IVA_FACTURA(f), 0);
+  const pendientes = ts.filter(t => !["facturado", "vencido", "manual"].includes(t.estado)).length;
+  const ultimoDia = new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0).getDate();
+  const recientes = ts.slice(0, 4);
+  const nombreMes = new Date().toLocaleDateString("es-MX", { month: "long" });
+  const verRecordatorio = !localStorage.getItem("sinRecordatorioPago");
+  return `
+    ${cajaAvisos()}
+    <section class="mes" aria-label="Resumen de ${nombreMes}">
+      <div class="mes-top"><span>${nombreMes[0].toUpperCase() + nombreMes.slice(1)}</span><span class="mes-cnt">${delMes.length} ${delMes.length === 1 ? "factura" : "facturas"}</span></div>
+      <div><div class="mes-etq">Facturado este mes</div><div class="mes-total">${pesos(total)}</div></div>
+      <div class="mes-datos">
+        <div><span>Impuestos</span><b>${conXml.length ? pesos(iva) : "—"}</b></div>
+        <button data-ir="tickets"><span>Pendientes</span><b>${pendientes}</b></button>
+        <div><span>Cierre</span><b>${ultimoDia} ${nombreMes.slice(0, 3)}</b></div>
+      </div>
+    </section>
+    ${verRecordatorio ? `<div class="recordar">
+      <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/></svg></span>
+      <p><b>¿Pagaste con tarjeta?</b> Te recordamos subir el ticket al pagar con Apple Pay. <button class="enlace" data-recordatorio>Activar</button></p>
+      <button class="x" data-sin-recordatorio aria-label="Ocultar">×</button>
+    </div>` : ""}
+    <div class="sec-top"><h2>Recientes</h2>${ts.length > 4 ? `<button class="enlace" data-ir="tickets" data-todos>Ver todos</button>` : ""}</div>
+    ${recientes.length ? `<ul class="lista">${recientes.map(itemTicket).join("")}</ul>`
+      : `<div class="vacio">Aún no tienes tickets. Toca el botón de la cámara para subir el primero.</div>`}`;
+}
+
 function vTickets() {
-  const ts = tickets.filter(t => t.estado !== "facturado");
+  const ts = misTickets().filter(t => t.estado !== "facturado");
   const accion = ts.filter(t => t.captcha_pedido || t.pregunta || ["leido", "listo", "requiere_usuario", "rechazado"].includes(t.estado));
   const pronto = ts.filter(t => t.vence && diasA(t.vence) <= 7 && diasA(t.vence) >= 0);
   const curso = ts.filter(t => ["subido", "en_cola", "procesando", "por_emitir", "error", "manual"].includes(t.estado));
@@ -226,7 +270,7 @@ function vTickets() {
       ${res("curso", curso.length, "En proceso")}
     </div>
     ${lista.length ? `<ul class="lista">${lista.map(itemTicket).join("")}</ul>`
-      : `<div class="vacio">${filtro ? "Nada en este grupo." : "Sin tickets pendientes. Toca <b>Foto</b> para agregar uno."}</div>`}
+      : `<div class="vacio">${filtro ? "Nada en este grupo." : "Sin tickets pendientes. Toca la cámara para agregar uno."}</div>`}
     ${filtro ? `<button class="btn full" data-filtro="">Ver todos</button>` : ""}`;
 }
 
@@ -312,6 +356,7 @@ function porAnioYMes(lista) {
 function vFacturas() {
   const mes = hoyISO().slice(0, 7);
   // Facturas emitidas cuyo portal no entregó archivos (llegan por correo): también cuentan
+  const facturas = misFacturas(), tickets = misTickets();
   const conFactura = new Set(facturas.map(f => f.ticket_id));
   const porCorreo = tickets.filter(t => t.estado === "facturado" && !conFactura.has(t.id)).map(t => ({
     id: "t-" + t.id, ticket_id: t.id, emisor_nombre: nombreComercio(t), total: t.total ?? t.datos?.total,
@@ -332,8 +377,13 @@ const DOMICILIO = [["calle", "Calle"], ["num_ext", "Número exterior"], ["num_in
   ["municipio", "Municipio o alcaldía"], ["estado", "Estado"], ["telefono", "Teléfono"]];
 
 function vPerfil() {
-  const p = perfil || { regimen: "612", uso_cfdi: "G03", uso_cfdi_modo: "fijo", correo: usuario?.email };
-  return `
+  const p = (!nuevoPerfil && perfil) || { regimen: "612", uso_cfdi: "G03", uso_cfdi_modo: "fijo", correo: usuario?.email };
+  const otros = !nuevoPerfil && perfiles.length ? `<div class="caja"><span class="etq">Tus RFC</span>
+      <ul class="rfcs">${perfiles.map(x => `<li><button data-usar-perfil="${x.id}" aria-pressed="${x.id === perfil?.id}">
+        <span class="ini">${esc(iniciales(x.nombres || x.nombre))}</span><span><b>${esc(x.nombre)}</b><span class="mono mini">${esc(x.rfc)}</span></span>
+        ${x.id === perfil?.id ? `<span class="pill p-acc">En uso</span>` : ""}</button></li>`).join("")}</ul>
+      <button class="btn full" data-nuevo-perfil>Agregar otro RFC</button></div>` : "";
+  return `${otros}
     <form class="caja" id="fPerfil">
       <span class="etq">Datos fiscales</span>
       <label class="campo" for="pRfc">RFC<input class="mono" id="pRfc" type="text" value="${esc(p.rfc)}" autocomplete="off" required></label>
@@ -353,7 +403,8 @@ function vPerfil() {
       <details${Object.keys(p.datos_extra || {}).length ? " open" : ""}><summary class="mini">Domicilio fiscal (solo algunos portales lo piden; si falta, te lo preguntamos)</summary>
         ${DOMICILIO.map(([k, n]) => `<label class="campo" for="pX_${k}">${n}<input id="pX_${k}" data-extra="${k}" type="text" value="${esc((p.datos_extra || {})[k] || "")}"></label>`).join("")}
       </details>
-      <button class="btn prim full" type="submit">${perfil ? "Guardar cambios" : "Guardar y empezar"}</button>
+      <button class="btn prim full" type="submit">${nuevoPerfil ? "Agregar RFC" : perfil ? "Guardar cambios" : "Guardar y empezar"}</button>
+      ${nuevoPerfil ? `<button class="btn full" type="button" data-cancelar-perfil>Cancelar</button>` : ""}
     </form>
     ${cajaAvisos(true)}
     <p class="mini">Sesión: ${esc(usuario?.email)}</p>
@@ -609,14 +660,21 @@ document.addEventListener("submit", async ev => {
     const datos = { user_id: usuario.id, rfc, nombre: v("pNom").toUpperCase(), nombres: v("pNombres").toUpperCase() || null,
       apellidos: v("pApellidos").toUpperCase() || null, cp: v("pCp"), regimen: v("pReg"), correo: v("pCor"),
       uso_cfdi: v("pUso"), uso_cfdi_modo: "fijo", predeterminado: true };
+    const base = nuevoPerfil ? null : perfil;
     // Domicilio y otros datos que pidieron los portales: se conservan los que no están en el formulario
-    const extra = { ...(perfil?.datos_extra || {}) };
+    const extra = { ...(base?.datos_extra || {}) };
     document.querySelectorAll("[data-extra]").forEach(i => { const x = i.value.trim(); if (x) extra[i.dataset.extra] = x; else delete extra[i.dataset.extra]; });
     datos.datos_extra = extra;
-    const r = perfil ? await sb.from("perfiles_fiscales").update(datos).eq("id", perfil.id).select().single()
-                     : await sb.from("perfiles_fiscales").insert(datos).select().single();
-    if (r.error) return toast("No se pudo guardar: " + r.error.message);
-    perfil = r.data; vista = "tickets"; pintar(); toast("Perfil guardado");
+    if (!base && perfil) await sb.from("perfiles_fiscales").update({ predeterminado: false }).eq("id", perfil.id);   // solo uno en uso
+    const r = base ? await sb.from("perfiles_fiscales").update(datos).eq("id", base.id).select().single()
+                   : await sb.from("perfiles_fiscales").insert(datos).select().single();
+    if (r.error) {
+      if (!base && perfil) await sb.from("perfiles_fiscales").update({ predeterminado: true }).eq("id", perfil.id);
+      return toast(/duplicate|unique/i.test(r.error.message) ? "Ese RFC ya está en tu cuenta." : "No se pudo guardar: " + r.error.message);
+    }
+    const eraNuevo = nuevoPerfil; nuevoPerfil = false;
+    perfiles = [...perfiles.filter(x => x.id !== r.data.id).map(x => ({ ...x, predeterminado: false })), r.data];
+    perfil = r.data; vista = "inicio"; pintar(); toast(eraNuevo ? "RFC agregado y en uso" : "Perfil guardado");
   }
   if (f.id === "fTicket") return enviarTicket();
 });
@@ -699,6 +757,47 @@ async function juntarFotos(fs) {
   const g = leerFormTicket(); pintar(); restaurarFormTicket(g);
 }
 
+// Selector de RFC (arriba): cambia con cuál se facturan los tickets nuevos y qué se ve
+function elegirPerfil() {
+  $("capaHoja").innerHTML = `
+    <div class="velo" data-cerrar-capa></div>
+    <section class="hoja" role="dialog" aria-modal="true" aria-label="Elegir RFC"><div class="in">
+      <div class="asa"></div><h2>¿A nombre de quién facturamos?</h2>
+      <ul class="rfcs">${perfiles.map(x => `<li><button data-usar-perfil="${x.id}" aria-pressed="${x.id === perfil?.id}">
+        <span class="ini">${esc(iniciales(x.nombres || x.nombre))}</span><span><b>${esc(x.nombre)}</b><span class="mono mini">${esc(x.rfc)}</span></span>
+        ${x.id === perfil?.id ? `<span class="pill p-acc">En uso</span>` : ""}</button></li>`).join("")}</ul>
+      <button class="btn full" data-nuevo-perfil>Agregar otro RFC</button>
+    </div></section>`;
+}
+async function usarPerfil(id) {
+  $("capaHoja").innerHTML = "";
+  if (id === perfil?.id) return;
+  const nuevo = perfiles.find(x => x.id === id); if (!nuevo) return;
+  // Solo uno puede estar en uso: primero se apaga el actual
+  const a = await sb.from("perfiles_fiscales").update({ predeterminado: false }).eq("id", perfil.id);
+  const b = a.error ? a : await sb.from("perfiles_fiscales").update({ predeterminado: true }).eq("id", id);
+  if (b.error) { await sb.from("perfiles_fiscales").update({ predeterminado: true }).eq("id", perfil.id); return toast("No se pudo cambiar de RFC."); }
+  perfiles = perfiles.map(x => ({ ...x, predeterminado: x.id === id }));
+  perfil = { ...nuevo, predeterminado: true }; pintar(); toast(`Facturando a nombre de ${nuevo.nombre}`);
+}
+// Recordatorio al pagar: una automatización de Atajos (iPhone) que abre la app al pagar con Apple Pay
+function hojaRecordatorio() {
+  const nativa = esNativa();
+  $("capaHoja").innerHTML = `
+    <div class="velo" data-cerrar-capa></div>
+    <section class="hoja" role="dialog" aria-modal="true" aria-label="Recordatorio al pagar"><div class="in">
+      <div class="asa"></div><h2>Recordatorio al pagar</h2>
+      <p class="mini">Cada vez que pagues con Apple Pay, tu iPhone abre Factura para que subas el ticket. Se configura una vez en la app Atajos:</p>
+      <ol class="pasos">
+        <li>Abre <b>Atajos</b> → pestaña <b>Automatización</b> → <b>+</b>.</li>
+        <li>Elige <b>Transacción</b> (Wallet), marca tus tarjetas y <b>Ejecutar inmediatamente</b>.</li>
+        <li>Agrega la acción ${nativa ? "<b>Abrir app</b> → <b>Factura</b>" : `<b>Abrir URL</b> con <span class="mono">${esc(location.origin + location.pathname)}#foto</span>`}.</li>
+        <li>Toca <b>Listo</b>. La próxima vez que pagues, se abre Factura lista para la foto.</li>
+      </ol>
+      <button class="btn prim full" data-cerrar-capa>Entendido</button>
+    </div></section>`;
+}
+
 async function enviarTicket() {
   if (!foto) return toast("Falta la foto o el archivo del ticket.");
   const clave = $("tCom").value;
@@ -756,10 +855,17 @@ const restaurarFormTicket = o => { if ($("tCom")) { $("tCom").value = o.tCom || 
   if (["tCom", "tFecha", "tTotal", "tPago"].some(k => o[k])) document.querySelector("#fTicket details")?.setAttribute("open", ""); };
 
 document.addEventListener("click", async ev => {
-  const el = ev.target.closest("button, a[data-bajar], [data-cerrar], [data-varias]");
+  const el = ev.target.closest("button, a[data-bajar], [data-cerrar], [data-varias], [data-cerrar-capa]");
   if (!el) return;
   const t = abierto && tickets.find(x => x.id === abierto);
-  if (el.dataset.ir) { vista = el.dataset.ir; filtro = null; abierto = null; window.scrollTo(0, 0); return pintar(); }
+  if (el.dataset.ir) { vista = el.dataset.ir; filtro = null; abierto = null; nuevoPerfil = false; window.scrollTo(0, 0); return pintar(); }
+  if (el.id === "chipPerfil") return elegirPerfil();
+  if (el.dataset.usarPerfil) return usarPerfil(el.dataset.usarPerfil);
+  if ("nuevoPerfil" in el.dataset) { nuevoPerfil = true; vista = "perfil"; $("capaHoja").innerHTML = ""; window.scrollTo(0, 0); return pintar(); }
+  if ("cancelarPerfil" in el.dataset) { nuevoPerfil = false; return pintar(); }
+  if ("sinRecordatorio" in el.dataset) { localStorage.setItem("sinRecordatorioPago", "1"); return pintar(); }
+  if ("recordatorio" in el.dataset) return hojaRecordatorio();
+  if ("cerrarCapa" in el.dataset) { $("capaHoja").innerHTML = ""; return; }
   if (el.dataset.modoLogin) { modoLogin = el.dataset.modoLogin; return pintar(); }
   if ("olvide" in el.dataset) {
     const correo = $("lCorreo").value.trim(); if (!correo) return toast("Escribe tu correo primero.");
@@ -918,7 +1024,9 @@ async function alEntrar(session) {
   usuario = session?.user || null;
   if (canal) { sb.removeChannel(canal); canal = null; }
   if (!usuario) { perfil = null; tickets = []; facturas = []; return pintar(); }
-  await cargar(); pintar();
+  await cargar();
+  if (location.hash === "#foto" && perfil) { vista = "nuevo"; history.replaceState(null, "", location.pathname); }
+  pintar();
   pedirLlave();                              // lista para cuando toque «Activar avisos»
   suscribirAvisos(false).catch(() => {});   // renueva la suscripción si el permiso ya estaba dado
   abrirDesdeAviso();
@@ -946,6 +1054,11 @@ async function alEntrar(session) {
       }
     }).subscribe();
 }
+// Desde el atajo de Apple Pay (o un enlace): …/#foto abre directo la pantalla de la foto
+window.addEventListener("hashchange", () => {
+  if (location.hash !== "#foto" || !usuario || !perfil) return;
+  history.replaceState(null, "", location.pathname); vista = "nuevo"; abierto = null; pintar();
+});
 sb.auth.onAuthStateChange((_e, session) => { if ((session?.user?.id || null) !== (usuario?.id || null)) alEntrar(session); });
 sb.auth.getSession().then(({ data }) => alEntrar(data.session));
 
