@@ -43,7 +43,9 @@ html, body { min-height: 100%; }
 body {
   background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.45;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
-  padding-block: 0 calc(84px + env(safe-area-inset-bottom, 0px));
+  /* Arriba, el espacio de la barra de estado: en la app nativa la página llega hasta arriba de la pantalla y,
+     sin esto, el encabezado fijo tapaba el inicio de cada vista */
+  padding-block: env(safe-area-inset-top, 0px) calc(84px + env(safe-area-inset-bottom, 0px));
 }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
 .wrap { max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
