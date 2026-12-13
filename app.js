@@ -831,6 +831,42 @@ document.addEventListener("click", async ev => {
   if ("salir" in el.dataset) { await sb.auth.signOut(); return; }
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && abierto) { abierto = null; pintar(); } });
+// Cerrar la hoja deslizándola hacia abajo (como en iOS/Android): desde arriba, o desde cualquier parte si ya está hasta arriba
+(() => {
+  let y0 = 0, dy = 0, t0 = 0, hoja = null, arrastrando = false;
+  document.addEventListener("touchstart", e => {
+    const h = e.target.closest("#capaHoja .hoja");
+    if (!h || e.touches.length !== 1 || e.target.closest("input, select, textarea")) return;
+    if (h.scrollTop > 0 && !e.target.closest(".asa, .hoja-top")) return;
+    hoja = h; y0 = e.touches[0].clientY; dy = 0; t0 = Date.now(); arrastrando = false;
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    if (!hoja) return;
+    dy = e.touches[0].clientY - y0;
+    if (!arrastrando) {
+      if (dy < 6) { if (dy < -6) hoja = null; return; }   // hacia arriba: es scroll normal
+      arrastrando = true; hoja.style.transition = "none";
+    }
+    e.preventDefault();
+    hoja.style.transform = `translateY(${Math.max(0, dy)}px)`;
+    const velo = document.querySelector("#capaHoja .velo"); if (velo) velo.style.opacity = String(Math.max(0, 1 - dy / 400));
+  }, { passive: false });
+  document.addEventListener("touchend", () => {
+    if (!hoja) return;
+    const h = hoja; hoja = null;
+    if (!arrastrando) return;
+    const rapido = dy / Math.max(1, Date.now() - t0) > 0.5;
+    h.style.transition = "transform .2s ease";
+    if (dy > 110 || (rapido && dy > 40)) {
+      h.style.transform = "translateY(100%)";
+      setTimeout(() => { abierto = null; firmaHoja = ""; pintar(); }, 180);
+    } else {
+      h.style.transform = "";
+      const velo = document.querySelector("#capaHoja .velo"); if (velo) velo.style.opacity = "";
+    }
+  });
+})();
+
 
 function traducir(m) {
   if (/Invalid login/i.test(m)) return "Correo o contraseña incorrectos.";
