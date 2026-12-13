@@ -10,3 +10,5 @@ pypdfium2>=4.0
 pytest>=8.0
 pywebpush>=2.0
 zxing-cpp>=2.2
+google-auth>=2.30
+requests>=2.31

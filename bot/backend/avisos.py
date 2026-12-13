@@ -72,6 +72,12 @@ def avisar_usuario(conn, user_id, titulo: str, cuerpo: str, ticket_id=None, acci
     enviados = 0
     for s in subs:
         s = s if isinstance(s, dict) else dict(zip(("id", "endpoint", "p256dh", "auth"), s))
+        if s["endpoint"].startswith("fcm:"):     # app de Android: por Firebase
+            r = _fcm(s["endpoint"][4:], titulo, cuerpo, ticket_id, accion, urgente)
+            if r == "borrar":
+                conn.execute("delete from push_suscripciones where id = %s", (s["id"],))
+            enviados += r is True
+            continue
         try:
             webpush({"endpoint": s["endpoint"], "keys": {"p256dh": s["p256dh"], "auth": s["auth"]}}, datos,
                     vapid_private_key=vapid, vapid_claims={"sub": CONTACTO}, ttl=600,
@@ -86,3 +92,47 @@ def avisar_usuario(conn, user_id, titulo: str, cuerpo: str, ticket_id=None, acci
         except Exception as e:
             print(f"[avisos] {type(e).__name__}: {str(e)[:150]}", flush=True)
     return enviados
+
+
+# ---------------------------------------------------------------- Android (Firebase Cloud Messaging)
+# Se activa con FCM_CUENTA=/etc/factura-fcm.json (la cuenta de servicio de Firebase, solo en el servidor;
+# bot/servidor/activar-fcm.sh). Sin ella, los avisos a Android simplemente no se mandan.
+_fcm_cred = None
+
+
+def _fcm_token():
+    global _fcm_cred
+    ruta = os.environ.get("FCM_CUENTA")
+    if not ruta or not os.path.exists(ruta):
+        return None, None
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
+    if _fcm_cred is None:
+        _fcm_cred = service_account.Credentials.from_service_account_file(
+            ruta, scopes=["https://www.googleapis.com/auth/firebase.messaging"])
+    if not _fcm_cred.valid:
+        _fcm_cred.refresh(Request())
+    return _fcm_cred.token, _fcm_cred.project_id
+
+
+def _fcm(token: str, titulo: str, cuerpo: str, ticket_id, accion, urgente: bool):
+    """True si se mandó, "borrar" si el teléfono ya no existe, False si no se pudo."""
+    try:
+        acceso, proyecto = _fcm_token()
+        if not acceso:
+            return False
+        import httpx
+        datos = {"ticket": str(ticket_id or ""), "accion": accion or ""}
+        msg = {"message": {"token": token, "notification": {"title": titulo, "body": cuerpo}, "data": datos,
+                           "android": {"priority": "high" if urgente else "normal", "ttl": "600s",
+                                       "notification": {"tag": str(ticket_id or "general")}}}}
+        r = httpx.post(f"https://fcm.googleapis.com/v1/projects/{proyecto}/messages:send", json=msg, timeout=10,
+                       headers={"Authorization": f"Bearer {acceso}"})
+        if r.status_code == 200:
+            return True
+        if r.status_code == 404 or "UNREGISTERED" in r.text:
+            return "borrar"
+        print(f"[avisos] FCM {r.status_code}: {r.text[:150]}", flush=True)
+    except Exception as e:
+        print(f"[avisos] FCM {type(e).__name__}: {str(e)[:150]}", flush=True)
+    return False

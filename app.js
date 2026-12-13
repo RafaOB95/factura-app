@@ -94,8 +94,16 @@ const pushPosible = () => "serviceWorker" in navigator && "PushManager" in windo
 const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 const instalada = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
 
+const esAndroidNativa = () => esNativa() && window.Capacitor?.getPlatform?.() === "android";
 function cajaAvisos(siempre = false) {
-  if (esNativa()) return "";   // la app nativa todavía no manda avisos (necesita la cuenta de Apple); la web sí
+  // Android nativa: avisos con Firebase (FCM). iPhone nativa: necesitan la cuenta de paga de Apple; ahí se usa la web.
+  if (esAndroidNativa()) {
+    if (localStorage.getItem("avisosAndroid") === "si")
+      return siempre ? `<div class="caja"><p class="mini">Avisos activados en este teléfono.</p></div>` : "";
+    return `<div class="caja aviso"><p><b>Activa los avisos</b> para enterarte cuando un portal pida tu código o tu factura esté lista.</p>
+      <button class="btn prim full" data-avisos>Activar avisos</button></div>`;
+  }
+  if (esNativa()) return "";
   if (pushPosible() && Notification.permission === "granted")
     return siempre ? `<div class="caja"><p class="mini">🔔 Avisos activados en este dispositivo.</p></div>` : "";
   if (!pushPosible())
@@ -117,7 +125,35 @@ function b64aBytes(b64) {
 let llaveAvisos = null;
 const pedirLlave = () => llaveAvisos || (llaveAvisos = sb.rpc("vapid_publica").then(r => r.data || null));
 
+// Android nativa: Firebase entrega los avisos; el token se guarda como "fcm:<token>" junto a las suscripciones web
+let escuchaFcm = false;
+async function suscribirAndroid(pedirPermiso) {
+  const PN = window.Capacitor?.Plugins?.PushNotifications;
+  if (!PN || !usuario) return false;
+  let st = await PN.checkPermissions();
+  if (st.receive === "prompt" && pedirPermiso) st = await PN.requestPermissions();
+  if (st.receive !== "granted") return false;
+  if (!escuchaFcm) {
+    escuchaFcm = true;
+    PN.addListener("registration", async ({ value }) => {
+      const r = await sb.rpc("guardar_suscripcion", { p_endpoint: "fcm:" + value, p_p256dh: "fcm", p_auth: "fcm" });
+      if (!r.error) { localStorage.setItem("avisosAndroid", "si"); pintarSuave(); }
+    });
+    PN.addListener("registrationError", e => toast("No se pudieron activar los avisos: " + (e?.error || e)));
+    // Tocar el aviso: abre el ticket (y pide el código si hacía falta), igual que en la web
+    PN.addListener("pushNotificationActionPerformed", ({ notification }) => {
+      const d = notification?.data || {};
+      if (!d.ticket) return;
+      history.replaceState(null, "", location.pathname + "?ticket=" + d.ticket + (d.accion ? "&accion=" + d.accion : ""));
+      abrirDesdeAviso();
+    });
+  }
+  await PN.register();
+  return true;
+}
+
 async function suscribirAvisos(pedirPermiso) {
+  if (esAndroidNativa()) return suscribirAndroid(pedirPermiso);
   if (!pushPosible() || !usuario) return false;
   if (pedirPermiso && Notification.permission === "default") await Notification.requestPermission();
   if (Notification.permission !== "granted") return false;
