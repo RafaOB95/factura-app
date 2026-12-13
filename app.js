@@ -674,6 +674,31 @@ async function subirVarios(archivos) {
         + (dudosas.length ? ` Ojo: ${dudosas.length === 1 ? "una foto se ve" : dudosas.length + " fotos se ven"} borrosa(s) u oscura(s) (${dudosas.join(", ")}); si el portal la rechaza, tómale otra.` : ""));
 }
 
+// Varias fotos elegidas: ¿son partes de un mismo ticket (largo) o tickets distintos?
+let pendientes = null;
+function preguntarVarias() {
+  $("capaHoja").innerHTML = `
+    <div class="velo" data-varias="cancelar"></div>
+    <section class="hoja" role="dialog" aria-modal="true" aria-label="Varias fotos">
+      <div class="in">
+        <div class="asa"></div>
+        <h2>Elegiste ${pendientes.length} fotos</h2>
+        <button class="btn prim full" data-varias="uno">Son del mismo ticket (ticket largo)</button>
+        <button class="btn full" data-varias="varios">Son ${pendientes.length} tickets distintos</button>
+        <button class="btn full" data-varias="cancelar">Cancelar</button>
+      </div>
+    </section>`;
+}
+async function juntarFotos(fs) {
+  const blobs = await Promise.all(fs.map(f => reducir(f)));
+  const revisiones = await Promise.all(fs.map(f => revisarFoto(f)));
+  const problemas = [...new Set(revisiones.flatMap(q => q.problemas.filter(x => !/resolución/.test(x))))];
+  foto = { blob: blobs[0], url: URL.createObjectURL(blobs[0]),
+           calidad: { nitidez: Math.min(...revisiones.map(q => q.nitidez ?? 999)), problemas },
+           partes: blobs.map(b => ({ blob: b, url: URL.createObjectURL(b) })) };
+  const g = leerFormTicket(); pintar(); restaurarFormTicket(g);
+}
+
 async function enviarTicket() {
   if (!foto) return toast("Falta la foto o el archivo del ticket.");
   const clave = $("tCom").value;
@@ -699,7 +724,12 @@ async function enviarTicket() {
 }
 
 document.addEventListener("change", async ev => {
-  if (ev.target.id === "inArchivo" && ev.target.files.length > 1) return subirVarios([...ev.target.files]);
+  if (ev.target.id === "inArchivo" && ev.target.files.length > 1) {
+    const archivos = [...ev.target.files]; ev.target.value = "";
+    const fotos = archivos.filter(f => !/pdf/i.test(f.type) && !/\.pdf$/i.test(f.name));
+    if (fotos.length !== archivos.length || fotos.length > 4) return subirVarios(archivos);
+    pendientes = fotos; return preguntarVarias();
+  }
   if ((ev.target.id === "inFoto" || ev.target.id === "inArchivo") && ev.target.files[0]) {
     const f = ev.target.files[0];
     if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
@@ -726,7 +756,7 @@ const restaurarFormTicket = o => { if ($("tCom")) { $("tCom").value = o.tCom || 
   if (["tCom", "tFecha", "tTotal", "tPago"].some(k => o[k])) document.querySelector("#fTicket details")?.setAttribute("open", ""); };
 
 document.addEventListener("click", async ev => {
-  const el = ev.target.closest("button, a[data-bajar], [data-cerrar]");
+  const el = ev.target.closest("button, a[data-bajar], [data-cerrar], [data-varias]");
   if (!el) return;
   const t = abierto && tickets.find(x => x.id === abierto);
   if (el.dataset.ir) { vista = el.dataset.ir; filtro = null; abierto = null; window.scrollTo(0, 0); return pintar(); }
@@ -741,6 +771,11 @@ document.addEventListener("click", async ev => {
   if (el.dataset.factura) {
     const id = el.dataset.factura.startsWith("t-") ? el.dataset.factura.slice(2) : facturas.find(x => x.id === el.dataset.factura)?.ticket_id;
     if (id) { abierto = id; return pintarHoja(); }
+  }
+  if (el.dataset.varias) {
+    const fs = pendientes; pendientes = null; $("capaHoja").innerHTML = "";
+    if (!fs || el.dataset.varias === "cancelar") return;
+    return el.dataset.varias === "uno" ? juntarFotos(fs) : subirVarios(fs);
   }
   if ("cerrar" in el.dataset) { abierto = null; firmaHoja = ""; return pintar(); }
   if ("escanear" in el.dataset) {
@@ -831,13 +866,14 @@ document.addEventListener("click", async ev => {
   if ("salir" in el.dataset) { await sb.auth.signOut(); return; }
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && abierto) { abierto = null; pintar(); } });
-// Cerrar la hoja deslizándola hacia abajo (como en iOS/Android): desde arriba, o desde cualquier parte si ya está hasta arriba
+// Cerrar la hoja deslizándola hacia abajo desde su parte de arriba (como en iOS/Android)
 (() => {
   let y0 = 0, dy = 0, t0 = 0, hoja = null, arrastrando = false;
   document.addEventListener("touchstart", e => {
     const h = e.target.closest("#capaHoja .hoja");
     if (!h || e.touches.length !== 1 || e.target.closest("input, select, textarea")) return;
-    if (h.scrollTop > 0 && !e.target.closest(".asa, .hoja-top")) return;
+    // Solo desde la franja de arriba (asa y título): el resto de la hoja se desplaza normal
+    if (e.touches[0].clientY - h.getBoundingClientRect().top > 90) return;
     hoja = h; y0 = e.touches[0].clientY; dy = 0; t0 = Date.now(); arrastrando = false;
   }, { passive: true });
   document.addEventListener("touchmove", e => {
