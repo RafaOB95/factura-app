@@ -23,7 +23,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      # El runner ya trae el SDK de Android; Gradle baja la plataforma que falte (licencias ya aceptadas)
       - run: npm ci
       - run: npm run preparar && npx cap sync android
       - run: chmod +x android/gradlew && cd android && ./gradlew assembleDebug --no-daemon
