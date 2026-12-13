@@ -20,15 +20,17 @@ pasos:
   - esperar_texto: ["Encontrado", "no encontrado", "No se ha encontrado"]
   - error_si_texto: ["no (se ha )?encontrado[^.]*", "ya ha sido facturado[^.]*"]
   - clic: "texto=Siguiente"
+  # Verificado el 2026-12-13: los campos ya no tienen atributo name, solo id (#rfc, #cp, ...)
   - llenar:
-      "name=rfc": "{perfil.rfc}"
-      "name=razonsocial": "{perfil.nombre}"
-      "name=cp": "{perfil.cp}"
-  - llenar: {"name=email": "{perfil.correo}"}     # el portal envía la factura a este correo
+      "#rfc": "{perfil.rfc}"
+      "#razonsocial": "{perfil.nombre}"
+      "#cp": "{perfil.cp}"
+  - llenar: {"#email": "{perfil.correo}"}     # el portal envía la factura a este correo
     si: perfil.correo
   - seleccionar:
-      "name=regimenFiscal": "{perfil.regimen}"
-      "name=cfdiUse": "{perfil.uso_cfdi}"
+      "#pais": "MÉXICO"
+      "#regimenFiscal": "{perfil.regimen}"
+      "#cfdiUse": "{perfil.uso_cfdi}"
   - error_si_texto: ["El [A-Za-zó ]+ no es válido para el RFC[^.]*"]
   - clic: "texto=Siguiente"
   - esperar_texto: "Verifique que los siguientes datos"
