@@ -30,7 +30,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from facturador import motor, agente, cruce
-from . import avisos, cfdi, doctor
+from . import avisos, cfdi, doctor, revision
 from .almacen import desde_entorno
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -65,6 +65,10 @@ def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None
                               urgente=False)
     elif estado == "leido" and mensaje and mensaje.startswith("No pudimos leer"):
         avisos.avisar_usuario(conn, t.get("user_id"), f"Revisa tu ticket: {nombre}", mensaje, t["id"])
+    try:
+        revision.pedir(conn, t, estado, mensaje)   # Claude revisa y arregla la falla (si está activado)
+    except Exception:
+        pass
     return estado
 
 
