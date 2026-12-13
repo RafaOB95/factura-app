@@ -22,6 +22,12 @@ def test_esperar_texto_acepta_segundos_y_textos(monkeypatch):
             {"textos": ["Finalizado con éxito"], "segundos": 5})
 
 
+def test_esperar_texto_reto_recaptcha_pide_usuario(monkeypatch):
+    monkeypatch.setattr(motor, "_reto_recaptcha_visible", lambda page: True)
+    with pytest.raises(motor.RequiereUsuario):
+        _correr(_Pagina(["verificar"]), {"textos": ["listo"], "segundos": 0.3})
+
+
 def test_esperar_texto_falla_si_no_aparece():
     with pytest.raises(PortalError):
         _correr(_Pagina(["verificar"]), {"textos": ["listo"], "segundos": 0.3})
