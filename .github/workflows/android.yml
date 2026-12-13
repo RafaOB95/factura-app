@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     paths: ["movil/**", "app.js", "escaner.js", "estilos.css", "index.html", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["movil/**", "app.js", "escaner.js", "estilos.css", "index.html", ".github/workflows/android.yml"]
   workflow_dispatch:
 jobs:
   apk:
