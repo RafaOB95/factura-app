@@ -595,11 +595,34 @@ def _js_seguro(page: Page, codigo: str):
         raise
 
 
+DESCRIBIR_CLIC_JS = """el => {
+  const t = (el.innerText || el.value || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+  const rol = el.getAttribute('role') || '';
+  const activo = /^(BUTTON|A|INPUT|SELECT|LABEL|SUMMARY|OPTION)$/.test(el.tagName) || /button|link|tab|menuitem|option/.test(rol)
+    || el.hasAttribute('onclick') || el.hasAttribute('ng-click') || el.hasAttribute('(click)') || el.hasAttribute('@click')
+    || getComputedStyle(el).cursor === 'pointer';
+  return {tag: el.tagName.toLowerCase(), texto: t, activo};
+}"""
+
+
+def _clic(page: Page, selector: str, ctx: dict, res: Resultado, timeout: float = 10) -> None:
+    """Hace clic y deja dicho EN QUÉ: si la página no avanza, el doctor ve si el clic fue a un párrafo y no a un botón
+    (Cinemex 2026-12-13: «texto=Siguiente» tocaba «Verifique que los siguientes datos…» y nadie lo notó)."""
+    el = localizar(page, selector, timeout=timeout)
+    try:
+        d = el.evaluate(DESCRIBIR_CLIC_JS)
+        nota = f"<{d['tag']}> «{d['texto']}»" + ("" if d["activo"] else " (no parece botón ni enlace)")
+    except Exception:
+        nota = selector
+    ctx["_ultimo_clic"] = nota
+    res.bitacora.append(f"clic en {nota}")
+    el.click()
+
+
 def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path, espera: float = 10) -> None:
     (accion, arg), = paso.items()
     if accion == "clic" and espera != 10:
-        localizar(page, resolver(arg, ctx), timeout=espera).click()
-        res.bitacora.append("ok clic")
+        _clic(page, resolver(arg, ctx), ctx, res, timeout=espera)
         return
 
     if accion == "ir":
@@ -669,7 +692,7 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         localizar(page, arg).check()
 
     elif accion == "clic":
-        localizar(page, resolver(arg, ctx)).click()
+        _clic(page, resolver(arg, ctx), ctx, res)
 
     elif accion == "tecla":
         localizar(page, arg["selector"]).press(arg["tecla"])
@@ -742,7 +765,8 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             # Edicom/Cinemex 2026-12-13: el botón "Siguiente" final usa reCAPTCHA; si Google pide el reto de imágenes
             # (iframe, no sale en el texto) la pantalla se queda igual y parecía un rechazo del portal.
             raise RequiereUsuario("el portal pide resolver un reCAPTCHA (imágenes) antes de generar la factura")
-        raise PortalError(f"el portal no mostró: {textos}")
+        ultimo = ctx.get("_ultimo_clic")
+        raise PortalError(f"el portal no mostró: {textos}" + (f"; el último clic fue en {ultimo}" if ultimo else ""))
 
     elif accion == "error_si_texto":
         t = texto_pagina(page)
