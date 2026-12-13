@@ -566,6 +566,15 @@ def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultad
     res.bitacora.append(f"datos del usuario: {', '.join(c['etiqueta'] for c in campos)}")
 
 
+def _reto_recaptcha_visible(page) -> bool:
+    """¿Hay un reto de imágenes de reCAPTCHA abierto (iframe bframe)? Nunca lanza."""
+    try:
+        marcos = page.locator('iframe[src*="recaptcha"][src*="bframe"]')
+        return any(marcos.nth(i).is_visible() for i in range(marcos.count()))
+    except Exception:
+        return False
+
+
 def _js_seguro(page: Page, codigo: str):
     """
     Evalúa una condición JS; si la página está a media recarga (postback: el body todavía no existe,
@@ -723,6 +732,10 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             if any(x in t for x in textos):
                 return
             time.sleep(0.5)
+        if _reto_recaptcha_visible(page):
+            # Edicom/Cinemex 2026-12-13: el botón "Siguiente" final usa reCAPTCHA; si Google pide el reto de imágenes
+            # (iframe, no sale en el texto) la pantalla se queda igual y parecía un rechazo del portal.
+            raise RequiereUsuario("el portal pide resolver un reCAPTCHA (imágenes) antes de generar la factura")
         raise PortalError(f"el portal no mostró: {textos}")
 
     elif accion == "error_si_texto":
