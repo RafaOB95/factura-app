@@ -79,12 +79,38 @@
         if (y > 0 && claro[i - w] && !etiqueta[i - w]) { etiqueta[i - w] = n; pila[tope++] = i - w; }
         if (y < h - 1 && claro[i + w] && !etiqueta[i + w]) { etiqueta[i + w] = n; pila[tope++] = i + w; }
       }
-      if (!mejor || area > mejor.area) mejor = { area, esquinas: [tl, tr, br, bl], bordes: { arriba, abajo, izq, der } };
+      if (!mejor || area > mejor.area) mejor = { area, n, esquinas: [tl, tr, br, bl], bordes: { arriba, abajo, izq, der } };
     }
     if (!mejor) return { media, fraccion: 0 };
     mejor.fraccion = mejor.area / g.length;
     mejor.media = media;
+    mejor.esquinas = envolvente(etiqueta, mejor.n, w, h) || mejor.esquinas;
     return mejor;
+  }
+
+  // Rectángulo (girado según la orientación del papel) que contiene TODOS los píxeles de la mancha.
+  // Antes se usaban los 4 puntos extremos: con el papel curvo o con una orilla rota, el cuadrilátero
+  // dejaba fuera pedazos del ticket. Orden: arriba-izq, arriba-der, abajo-der, abajo-izq.
+  function envolvente(etiqueta, n, w, h) {
+    let c = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let i = 0; i < etiqueta.length; i++) if (etiqueta[i] === n) {
+      const x = i % w, y = (i / w) | 0;
+      c++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+    }
+    if (c < 20) return null;
+    const mx = sx / c, my = sy / c, cxx = sxx / c - mx * mx, cyy = syy / c - my * my, cxy = sxy / c - mx * my;
+    let ang = 0.5 * Math.atan2(2 * cxy, cxx - cyy);          // eje largo
+    // Solo se corrige un giro moderado; si el eje sale casi horizontal se toma el vertical como "alto"
+    if (Math.abs(ang) > Math.PI / 4) ang -= Math.sign(ang) * Math.PI / 2;
+    const ux = Math.cos(ang), uy = Math.sin(ang);            // eje "ancho" girado
+    let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+    for (let i = 0; i < etiqueta.length; i++) if (etiqueta[i] === n) {
+      const x = (i % w) - mx, y = ((i / w) | 0) - my;
+      const a = x * ux + y * uy, b = -x * uy + y * ux;
+      if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b;
+    }
+    const punto = (a, b) => [mx + a * ux - b * uy, my + a * uy + b * ux];
+    return [punto(a0, b0), punto(a1, b0), punto(a1, b1), punto(a0, b1)];
   }
 
   // Qué decirle al usuario (o null si ya está listo para disparar)
@@ -153,7 +179,7 @@
   function distancia(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
 
   // Agranda el cuadrilátero un poco hacia afuera (no cortar el borde del ticket)
-  function holgura(q, f = 0.025) {
+  function holgura(q, f = 0.035) {
     const cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
     return q.map(([x, y]) => [x + (x - cx) * f * 2, y + (y - cy) * f * 2]);
   }
@@ -243,6 +269,13 @@
       }));
     }
     video.srcObject = stream;
+    try {   // enfoque y exposición continuos (Android/Chrome; iPhone lo ignora sin error)
+      const pista = stream.getVideoTracks()[0], cap = pista.getCapabilities ? pista.getCapabilities() : {};
+      const avanzado = {};
+      if (cap.focusMode?.includes("continuous")) avanzado.focusMode = "continuous";
+      if (cap.exposureMode?.includes("continuous")) avanzado.exposureMode = "continuous";
+      if (Object.keys(avanzado).length) pista.applyConstraints({ advanced: [avanzado] }).catch(() => {});
+    } catch (_) {}
     await video.play().catch(() => {});
     await new Promise(r => video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true }));
 
@@ -289,6 +322,18 @@
       return enderezar(zona, quad, maximo, area);
     }
 
+    // El video del celular no es tan nítido como una foto: entre varios cuadros seguidos se queda el más nítido
+    async function mejorCaptura(q, cuantos = 5) {
+      let mejor = null, mejorN = -1;
+      for (let i = 0; i < cuantos; i++) {
+        if (i) await new Promise(r => (video.requestVideoFrameCallback ? video.requestVideoFrameCallback(() => r()) : setTimeout(r, 70)));
+        const c = capturar(q);
+        const n = nitidez(c);
+        if (n > mejorN) { mejor = c; mejorN = n; }
+      }
+      return { canvas: mejor, nitidez: mejorN };
+    }
+
     let tomarParte;
     return await new Promise(resolve => {
       const aBlob = c => new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
@@ -311,14 +356,14 @@
         }
         if (b.dataset.esc === "terminar") return partes.length ? fin(partes, { manual: true }) : null;
         if (b.dataset.esc === "disparar") {
-          if (!modoPartes) return fin(capturar(ultimo), { manual: true });
+          if (!modoPartes) return mejorCaptura(ultimo, 2).then(m => fin(m.canvas, { manual: true, nitidez: Math.round(m.nitidez) }));
           return tomarParte(ultimo, ultimaG, true);
         }
       });
 
-      tomarParte = (q, g, manual = false) => {
+      tomarParte = async (q, g, manual = false) => {
         if (!q) return;
-        partes.push(capturar(q));
+        partes.push((await mejorCaptura(q, manual ? 2 : 5)).canvas);
         const d = ultimoD;
         const veFinal = d && d.bordes && !(d.bordes.abajo > 2);
         if (veFinal || partes.length >= MAX_PARTES || (manual && veFinal)) return fin(partes, { nitidez: Math.round(nitidezActual) });
@@ -329,8 +374,9 @@
       };
       let ultimoD = null;
 
+      let ocupado = false;
       function paso() {
-        if (terminado) return;
+        if (terminado || ocupado) return;
         const vw = video.videoWidth, vh = video.videoHeight;
         const k = PROC / Math.max(vw, vh), w = Math.round(vw * k), h = Math.round(vh * k);
         if (peq.width !== w) { peq.width = w; peq.height = h; svg.setAttribute("viewBox", `0 0 ${w} ${h}`); }
@@ -383,10 +429,18 @@
           if (quietos < 2) aviso = "No te muevas…";
           else if (nitidezActual < NITIDO) aviso = "Enfocando… no te muevas";
           else if (quietos >= (modoPartes ? 3 : QUIETO)) {
-            if (modoPartes) { tomarParte(d.esquinas, g); aviso = terminado ? "¡Listo!" : `Foto ${partes.length} lista. Baja a la siguiente`; }
+            if (modoPartes) {
+              ocupado = true;
+              msg.textContent = "Tomando…";
+              return tomarParte(d.esquinas, g).then(() => {
+                ocupado = false;
+                if (!terminado) { msg.textContent = `Foto ${partes.length} lista. Baja a la siguiente`; setTimeout(() => requestAnimationFrame(paso), 90); }
+              });
+            }
             else {
               capa.classList.add("esc-listo"); msg.textContent = "¡Listo!";
-              return fin(capturar(d.esquinas), { nitidez: Math.round(nitidezActual) });
+              terminado = true;   // deja de analizar mientras elige el mejor cuadro
+              return mejorCaptura(d.esquinas).then(m => { terminado = false; fin(m.canvas, { nitidez: Math.round(m.nitidez) }); });
             }
           } else aviso = "Así, quieto…";
         } else quietos = 0;
