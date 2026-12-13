@@ -338,6 +338,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 leidos["lectura_faltan"] = list(leidos.get("faltan", []))
                 leidos["faltan"] = []
                 alertas = []
+            # Nombres que usa la IA para un dato que la receta llama distinto
+            for de, a in (("complejo", "sucursal_codigo"),):
+                if leidos.get(de) and not leidos.get(a):
+                    leidos[a] = leidos[de]
             clave = leidos.pop("comercio_clave", None)
             datos = {**leidos, **{k: v for k, v in (t["datos"] or {}).items() if v not in (None, "")}}
             total_nota = total_de_nota(datos.get("nota"))

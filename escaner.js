@@ -293,12 +293,13 @@
     return await new Promise(resolve => {
       const aBlob = c => new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
       const fin = async (canvas, extra = {}) => {
+        const camara = `${video.videoWidth}x${video.videoHeight}`;   // antes de apagar la cámara (luego da 0x0)
         cerrar();
         if (!canvas) return resolve(null);
         const lista = Array.isArray(canvas) ? canvas : [canvas];
         const blobs = await Promise.all(lista.map(aBlob));
         resolve({ blob: blobs[0], partes: blobs.length > 1 ? blobs : null,
-                  camara: `${video.videoWidth}x${video.videoHeight}`, ...extra });
+                  camara, ...extra });
       };
       capa.addEventListener("click", ev => {
         const b = ev.target.closest("[data-esc]"); if (!b) return;

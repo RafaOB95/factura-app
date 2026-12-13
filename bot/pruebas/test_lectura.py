@@ -213,3 +213,14 @@ def test_codigo_de_barras_manda_sobre_el_ocr(tmp_path):
     assert d["codigo_facturacion"] == codigo and d["corregido_por_barras"]["codigo_facturacion"] == "00847503431112262"
     # Un número distinto (no es error de lectura) no se toca
     assert lector.corregir_con_barras({"folio": "12345678"}, [codigo])["folio"] == "12345678"
+
+
+def test_cinemex_complejo_aunque_el_ocr_lea_couplejo():
+    """Cinemex Santa Fe (12/dic): el OCR leyó «Couplejo: SFE» y el portal pidió el complejo al usuario."""
+    import lector
+    renglones = ["OPERADORA DE CINENAS SA DE CV.", "RFC 0C1970818KX9", "1SAL GDE 105.00", "Anount Due $105.00",
+                 "Ticket:1281666 12/12/2026 20:10:49", "Couplejo: SFE Opr:662165 AXEL BRAYAN", "www.cinemex.com"]
+    d = lector.leer_texto(renglones)
+    assert d["comercio_clave"] == "cinemex"
+    assert d["folio"] == "1281666" and d["sucursal_codigo"] == "SFE"
+    assert "sucursal_codigo" not in d.get("faltan", [])
