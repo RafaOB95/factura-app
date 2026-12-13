@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Factura</string>
+    <string name="title_activity_main">Factura</string>
+    <string name="package_name">mx.factura.app</string>
+    <string name="custom_url_scheme">mx.factura.app</string>
+</resources>
