@@ -276,21 +276,27 @@ def localizar(page: Page, selector: str, timeout: float = 10):
     elif tipo == "name":
         loc = page.locator(f'[name="{valor}"]')
     elif tipo == "texto":
-        loc = page.get_by_text(valor, exact=False)
+        # Primero lo que tiene EXACTAMENTE ese texto (un botón «Siguiente»), y solo después lo que lo contiene.
+        # 2026-12-13, Cinemex: «texto=Siguiente» tocaba el párrafo «Verifique que los siguientes datos…» (va antes
+        # en la página) en vez del botón, y la factura nunca se emitía.
+        loc = [page.get_by_role("button", name=valor, exact=True), page.get_by_role("link", name=valor, exact=True),
+               page.get_by_text(valor, exact=True), page.get_by_text(valor, exact=False)]
     elif tipo == "placeholder":
         loc = page.get_by_placeholder(valor)
     else:
         loc = page.locator(selector)
 
+    candidatos = loc if isinstance(loc, list) else [loc]
     limite = time.time() + timeout
     while time.time() < limite:
-        for i in range(loc.count()):
-            el = loc.nth(i)
-            try:
-                if el.is_visible():
-                    return el
-            except Exception:
-                pass
+        for loc in candidatos:
+            for i in range(loc.count()):
+                el = loc.nth(i)
+                try:
+                    if el.is_visible():
+                        return el
+                except Exception:
+                    pass
         time.sleep(0.25)
     raise RecetaIncompleta(f"no encontré '{selector}' en la página")
 
