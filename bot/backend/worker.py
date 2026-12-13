@@ -153,14 +153,66 @@ def total_de_nota(nota) -> float | None:
     return float(m.group(1).replace(",", "")) if m else None
 
 
-def unir_duplicado(conn, t: dict, datos: dict, worker: str) -> str:
+IDENTIFICADORES = ("folio", "codigo_facturacion", "folio_largo", "id_venta")
+
+
+def ids_del_ticket(datos: dict) -> list[str]:
+    """Números que identifican al ticket en el portal (folio, código de facturación, folio largo, códigos de barras)."""
+    vals = [str(datos.get(k) or "").replace(" ", "") for k in IDENTIFICADORES]
+    vals += [b for b in (datos.get("codigos_barras") or []) if str(b).isdigit()]
+    return sorted({v for v in vals if len(v) >= 5})
+
+
+def buscar_repetido(conn, t: dict, datos: dict, clave: str | None):
+    """Otro ticket del mismo usuario y comercio con alguno de los mismos números (y el mismo total si ambos lo
+    tienen). Primero el que ya está facturado."""
+    ids = ids_del_ticket(datos)
+    rfc = (datos.get("rfc_emisor") or "").upper() or None
+    if not ids or not (clave or rfc):
+        return None
+    try:
+        total = float(datos.get("total")) if datos.get("total") not in (None, "") else None
+    except (TypeError, ValueError):
+        total = None
+    return conn.execute("""
+        select o.*, f.serie fserie, f.folio ffolio, f.fecha_emision ffecha
+          from tickets o left join facturas f on f.ticket_id = o.id
+         where o.user_id = %s and o.id <> %s
+           and ((%s::text is not null and o.comercio_clave = %s) or (%s::text is not null and o.rfc_emisor = %s))
+           and (array[o.datos->>'folio', o.datos->>'codigo_facturacion', o.datos->>'folio_largo', o.datos->>'id_venta']
+                || coalesce(array(select jsonb_array_elements_text(case when jsonb_typeof(o.datos->'codigos_barras') = 'array'
+                                                                        then o.datos->'codigos_barras' end)), '{}'))
+               && %s::text[]
+           and (o.total is null or %s::numeric is null or abs(o.total - %s::numeric) < 1)
+         order by (o.estado = 'facturado') desc, o.creado
+         limit 1""", (t["user_id"], t["id"], clave, clave, rfc, rfc, ids, total, total)).fetchone()
+
+
+def marcar_ya_facturado(conn, t: dict, datos: dict, orig: dict, worker: str) -> str:
+    """El ticket ya se facturó antes: no se borra en silencio, se avisa cuál es la factura."""
+    fecha = orig.get("ffecha")
+    cual = ((orig.get("fserie") or "") + (orig.get("ffolio") or "")).strip()
+    msj = ("Este ticket ya está facturado" + (f": factura {cual}" if cual else "")
+           + (f" del {fecha:%d/%m/%Y}" if hasattr(fecha, "strftime") else "") + ". Puedes borrar este.")
+    nuevos = {k: v for k, v in datos.items() if k != "folio"}   # sin el folio: no choca con el original
+    nuevos["duplicado_de"] = str(orig["id"])
+    conn.execute("update tickets set datos = %s where id = %s", (json.dumps(nuevos, ensure_ascii=False, default=str), t["id"]))
+    print(f"[{worker}] ticket {t['id']} ya estaba facturado en {orig['id']}", flush=True)
+    return terminar(conn, {**t, "datos": nuevos}, worker, "rechazado", msj)
+
+
+def unir_duplicado(conn, t: dict, datos: dict, worker: str, orig: dict | None = None) -> str:
     """El usuario subió otra vez el mismo ticket: su nota pasa al original (que se reintenta) y este se borra."""
-    orig = conn.execute("""select * from tickets where user_id = %s and id <> %s
-                           and rfc_emisor is not distinct from %s and folio is not distinct from %s
-                           and fecha_compra is not distinct from %s::date limit 1""",
+    orig = orig or conn.execute("""select o.*, f.serie fserie, f.folio ffolio, f.fecha_emision ffecha
+                           from tickets o left join facturas f on f.ticket_id = o.id
+                           where o.user_id = %s and o.id <> %s
+                           and o.rfc_emisor is not distinct from %s and o.folio is not distinct from %s
+                           and o.fecha_compra is not distinct from %s::date limit 1""",
                         (t["user_id"], t["id"], datos.get("rfc_emisor"), datos.get("folio"), datos.get("fecha"))).fetchone()
     if not orig:
         return terminar(conn, t, worker, "manual", "este ticket ya lo habías subido")
+    if orig["estado"] == "facturado":
+        return marcar_ya_facturado(conn, t, datos, orig, worker)
     nuevos = {**orig["datos"]}
     if datos.get("nota"):
         nuevos["nota"] = datos["nota"]
@@ -351,6 +403,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if clave and not datos.get("comercio"):
                 fila = conn.execute("select nombre from comercios where clave = %s", (clave,)).fetchone()
                 datos["comercio"] = fila["nombre"] if fila else clave
+            repetido = buscar_repetido(conn, t, datos, clave)
+            if repetido:
+                return unir_duplicado(conn, t, datos, worker, repetido)
             try:
                 with conn.transaction():
                     conn.execute("""update tickets set datos = %s, alertas = %s,
@@ -704,6 +759,16 @@ def marcar_portal(conn, comercio: dict | None, t: dict, *, ok: bool, mensaje: st
     print(f"[aviso] {clave or 'comercio sin clave'}: {mensaje}", flush=True)
 
 
+def factura_de_otro_ticket(conn, t: dict, worker: str, uuid: str) -> str:
+    """El portal devolvió una factura que ya está en la app: si es del mismo usuario, este ticket es repetido."""
+    orig = conn.execute("""select o.*, f.serie fserie, f.folio ffolio, f.fecha_emision ffecha
+                             from facturas f join tickets o on o.id = f.ticket_id
+                            where f.uuid_sat = %s and o.user_id = %s""", (uuid, t["user_id"])).fetchone()
+    if orig:
+        return marcar_ya_facturado(conn, t, t.get("datos") or {}, orig, worker)
+    return terminar(conn, t, worker, "manual", f"el folio fiscal {uuid} ya estaba registrado en otro ticket: revisar")
+
+
 def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     xml = next((Path(a) for a in res.archivos if a.lower().endswith((".xml", ".zip"))), None)
     pdf = next((Path(a) for a in res.archivos if a.lower().endswith(".pdf")), None)
@@ -753,7 +818,7 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
          c.uso_cfdi, c.subtotal, c.total, c.fecha or None, xml_path, pdf_path))
     dueno = conn.execute("select ticket_id from facturas where uuid_sat = %s", (c.uuid,)).fetchone()
     if not dueno or dueno["ticket_id"] != t["id"]:
-        return terminar(conn, t, worker, "manual", f"el folio fiscal {c.uuid} ya estaba registrado en otro ticket: revisar")
+        return factura_de_otro_ticket(conn, t, worker, c.uuid)
 
     exportar_local(t, comercio, contenido, pdf.read_bytes() if pdf else None)
 
@@ -847,7 +912,7 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
          total or 0, pdf_path))
     dueno = conn.execute("select ticket_id from facturas where uuid_sat = %s", (uuid,)).fetchone()
     if not dueno or dueno["ticket_id"] != t["id"]:
-        return terminar(conn, t, worker, "manual", f"el folio fiscal {uuid} ya estaba registrado en otro ticket: revisar")
+        return factura_de_otro_ticket(conn, t, worker, uuid)
     if comercio.get("clave") and comercio.get("origen") == "agente" and not comercio.get("rfcs") and emisores:
         conn.execute("update comercios set rfcs = %s where clave = %s", ([emisores[0]], comercio["clave"]))
     try:

@@ -477,12 +477,15 @@ async function pintarHoja() {
       <p class="mini">Toca el botón cuando puedas escribirlo: abrimos el portal y en unos segundos te mostramos la imagen. Tendrás unos 3 minutos.</p>
       <button class="btn prim full" data-resolver>Resolver código</button></div>`;
   else if (t.falta_codigo && t.estado === "en_cola") accion = `<div class="caja"><p>Abriendo el portal… en unos segundos aparece el código.</p></div>`;
+  else if (t.datos?.duplicado_de) accion = `<div class="caja aviso"><p><b>${esc(t.mensaje || "Este ticket ya está facturado.")}</b></p>
+      <div class="dos"><button class="btn prim" data-abrir="${esc(t.datos.duplicado_de)}">Ver la factura</button>
+      <button class="btn" data-borrar>Borrar este</button></div></div>`;
   else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
   else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
   else if (t.estado === "manual" || t.estado === "error") accion = t.mensaje ? `<div class="caja"><p>${esc(t.mensaje)}</p></div>` : "";
   else if (t.estado === "subido") accion = `<div class="caja"><p>Leyendo tu ticket… Te avisamos aquí cuando la factura esté lista.</p></div>`;
-  if (!fs.length && ["manual", "error", "rechazado", "listo", "leido", "vencido"].includes(t.estado) && !t.captcha_pedido)
+  if (!fs.length && !t.datos?.duplicado_de && ["manual", "error", "rechazado", "listo", "leido", "vencido"].includes(t.estado) && !t.captcha_pedido)
     accion += `<div class="caja"><p class="mini">¿Ya te llegó la factura por correo? Súbela y la guardamos aquí.</p>
       <label class="btn full" for="inAdj">Subir factura (PDF o XML)
         <input id="inAdj" type="file" accept=".pdf,.xml,application/pdf,text/xml,application/xml" multiple hidden></label></div>`;
