@@ -1,0 +1,45 @@
+# Compila la app de Android (APK de prueba) cada vez que cambia la app o movil/. El APK queda en la pestaña
+# Actions → la corrida → Artifacts ("factura-android"). Se instala directo en el teléfono.
+name: App Android
+on:
+  push:
+    branches: [main]
+    paths: ["movil/**", "app.js", "escaner.js", "estilos.css", "index.html", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["movil/**", "app.js", "escaner.js", "estilos.css", "index.html", ".github/workflows/android.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: movil
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      # El runner ya trae el SDK de Android; Gradle baja la plataforma que falte (licencias ya aceptadas)
+      - run: npm ci
+      - run: npm run preparar && npx cap sync android
+      - run: chmod +x android/gradlew && cd android && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factura-android
+          path: movil/android/app/build/outputs/apk/debug/app-debug.apk
+      # En main: el APK también queda como descarga directa (Releases → "android-prueba"), fácil de abrir en el teléfono
+      - name: Publicar APK de prueba
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk factura.apk
+          gh release delete android-prueba --yes --cleanup-tag || true
+          gh release create android-prueba factura.apk --title "Factura para Android (prueba)" \
+            --notes "Compilada de ${GITHUB_SHA::7}. Abre este enlace en el teléfono, descarga factura.apk e instálala." --prerelease

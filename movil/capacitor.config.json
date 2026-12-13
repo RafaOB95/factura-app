@@ -1,0 +1,7 @@
+{
+  "appId": "mx.factura.app",
+  "appName": "Factura",
+  "webDir": "www",
+  "ios": { "contentInset": "never" },
+  "android": { "allowMixedContent": false }
+}

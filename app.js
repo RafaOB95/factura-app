@@ -94,6 +94,7 @@ const esIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 const instalada = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
 
 function cajaAvisos(siempre = false) {
+  if (esNativa()) return "";   // la app nativa todavía no manda avisos (necesita la cuenta de Apple); la web sí
   if (pushPosible() && Notification.permission === "granted")
     return siempre ? `<div class="caja"><p class="mini">🔔 Avisos activados en este dispositivo.</p></div>` : "";
   if (!pushPosible())
@@ -245,7 +246,7 @@ function vNuevo() {
       : `<button type="button" class="subir" data-escanear>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
           <b style="color:var(--ink)">Escanear ticket</b>
-          <span class="mini">Apunta al ticket: lo detectamos y tomamos la foto solos.</span>
+          <span class="mini">${esNativa() ? "Apunta al ticket. Si es largo, toma varias fotos de arriba a abajo." : "Apunta al ticket: lo detectamos y tomamos la foto solos."}</span>
         </button>
         <input id="inFoto" type="file" accept="image/*" capture="environment" hidden>
         <label class="btn full" for="inArchivo" style="margin-top:8px">Subir fotos o PDF (puedes elegir varios)
@@ -539,6 +540,21 @@ async function reducir(file, area = 6e6, calidad = 0.85) {
   return await new Promise(r => cv.toBlob(r, "image/jpeg", calidad));
 }
 
+/* ------------------------------------------------------------------ app nativa (movil/: Capacitor) */
+const esNativa = () => !!window.Capacitor?.isNativePlatform?.();
+
+async function escanearNativo() {
+  const ds = window.Capacitor?.Plugins?.DocumentScanner;
+  if (!ds) throw new Error("falta el escáner del sistema");
+  const r = await ds.scanDocument({ responseType: "base64", maxNumDocuments: 4, croppedImageQuality: 92,
+                                    letUserAdjustCrop: true, scannerMode: "base" });
+  if (r?.status === "cancel" || !r?.scannedImages?.length) return null;
+  return Promise.all(r.scannedImages.map(async b64 => {
+    const datos = b64.startsWith("data:") ? b64 : "data:image/jpeg;base64," + b64;
+    return await (await fetch(datos)).blob();
+  }));
+}
+
 /* ------------------------------------------------------------------ calidad de la foto (al momento, en el celular) */
 // Nitidez: percentil 99.5 del laplaciano en la zona clara (el papel), con la foto a 800 px de lado mayor.
 // Calibrado en Chromium con un ticket real (Palacio, 12/dic) desenfocado a propósito: nítida 284; 0.5 px 111;
@@ -580,7 +596,7 @@ document.addEventListener("submit", async ev => {
   if (f.id === "fLogin") {
     const correo = $("lCorreo").value.trim(), pass = $("lPass").value;
     const r = modoLogin === "crear"
-      ? await sb.auth.signUp({ email: correo, password: pass, options: { emailRedirectTo: location.origin + location.pathname } })
+      ? await sb.auth.signUp({ email: correo, password: pass, options: { emailRedirectTo: esNativa() ? "https://rafaob95.github.io/factura-app/" : location.origin + location.pathname } })
       : await sb.auth.signInWithPassword({ email: correo, password: pass });
     if (r.error) return toast(traducir(r.error.message));
     if (modoLogin === "crear" && !r.data.session) { modoLogin = "entrar"; pintar(); return toast("Te mandamos un correo para confirmar tu cuenta."); }
@@ -728,6 +744,19 @@ document.addEventListener("click", async ev => {
   }
   if ("cerrar" in el.dataset) { abierto = null; firmaHoja = ""; return pintar(); }
   if ("escanear" in el.dataset) {
+    // App nativa: el escáner de documentos del sistema (VisionKit en iPhone, ML Kit en Android): foto completa
+    // de la cámara, no un cuadro de video. Varias páginas en una sesión = partes de un ticket largo.
+    if (esNativa()) {
+      const r = await escanearNativo().catch(e => { toast("No se pudo abrir el escáner: " + (e?.message || e)); return null; });
+      if (!r) return;
+      const revisiones = await Promise.all(r.map(b => revisarFoto(b)));
+      const problemas = [...new Set(revisiones.flatMap(q => q.problemas.filter(x => !(r.length > 1 && /resolución/.test(x)))))];
+      foto = { blob: r[0], url: URL.createObjectURL(r[0]), escaneada: true,
+               calidad: { nitidez: Math.min(...revisiones.map(q => q.nitidez ?? 999)), problemas },
+               escaner: { nativo: true, partes: r.length },
+               partes: r.length > 1 ? r.map(b => ({ blob: b, url: URL.createObjectURL(b) })) : null };
+      const g = leerFormTicket(); pintar(); return restaurarFormTicket(g);
+    }
     // Sin cámara dentro de la app: la del celular, en el mismo toque (iPhone no la abre después de esperar)
     if (!navigator.mediaDevices?.getUserMedia || !window.Escaner) return $("inFoto")?.click();
     const r = await Escaner.abrir().catch(() => ({ sistema: true }));
@@ -848,7 +877,7 @@ async function alEntrar(session) {
 sb.auth.onAuthStateChange((_e, session) => { if ((session?.user?.id || null) !== (usuario?.id || null)) alEntrar(session); });
 sb.auth.getSession().then(({ data }) => alEntrar(data.session));
 
-if ("serviceWorker" in navigator) {
+if ("serviceWorker" in navigator && !window.Capacitor?.isNativePlatform?.()) {
   const habia = !!navigator.serviceWorker.controller;   // la primera visita no cuenta como "versión nueva"
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
     // La app instalada puede quedarse días abierta: al volver a ella se busca versión nueva
