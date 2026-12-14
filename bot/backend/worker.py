@@ -51,6 +51,17 @@ def guardar_uso_ia(conn, ticket_id) -> None:
             print(f"[uso_ia] no se guardó: {e}", flush=True)
 
 
+# Lo que ve el cliente (avisos al celular): sin detalles internos del bot. Igual que mensajeCliente() en app.js.
+TECNICO = re.compile(r"clic|selector|receta|agente|doctor|ajustando|revisamos|revisando|portal no mostr|no encontr[ée] '|"
+                     r"timeout|error:|[\[\]{}<>]|#[a-z_]", re.I)
+
+
+def mensaje_cliente(m: str | None) -> str:
+    if not m:
+        return ""
+    return "El portal no aceptó el ticket. Revisa que los datos coincidan con tu ticket." if TECNICO.search(m) else m
+
+
 def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None,
              captura: str | None = None, reintentar_en: int | None = None) -> str:
     guardar_uso_ia(conn, t["id"])
@@ -61,7 +72,7 @@ def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None
         avisos.avisar_usuario(conn, t.get("user_id"), f"Factura lista: {nombre}", mensaje or "Ya está en la app.",
                               t["id"], urgente=False)
     elif estado == "rechazado":
-        avisos.avisar_usuario(conn, t.get("user_id"), f"No se pudo facturar: {nombre}", mensaje or "", t["id"],
+        avisos.avisar_usuario(conn, t.get("user_id"), f"No se pudo facturar: {nombre}", mensaje_cliente(mensaje), t["id"],
                               urgente=False)
     elif estado == "leido" and mensaje and mensaje.startswith("No pudimos leer"):
         avisos.avisar_usuario(conn, t.get("user_id"), f"Revisa tu ticket: {nombre}", mensaje, t["id"])
@@ -592,7 +603,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                  ((c or {}).get("clave"), t["id"], f"el agente no pudo en {comercio}: {res.mensaje}"))
                     llamar_doctor(t, f"el agente no pudo facturar en {comercio}: {res.mensaje}")
                     return terminar(conn, t, worker, "manual",
-                                    f"estamos ajustando el portal de {comercio}; se factura solo en cuanto quede",
+                                    "estamos generando tu factura; te avisamos en cuanto esté lista",
                                     captura)
 
             if res.estado == "simulado":
@@ -606,7 +617,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 # Puede ser un dato mal leído de la pantalla (p. ej. el CP de la sucursal): que lo revise el doctor
                 llamar_doctor(t, f"el candado detuvo {(c or {}).get('nombre')} antes de emitir: {res.mensaje}")
                 return terminar(conn, t, worker, "manual",
-                                res.mensaje + " Lo estamos revisando; se factura solo en cuanto quede.", captura)
+                                res.mensaje + " (estamos generando tu factura; te avisamos en cuanto esté lista)", captura)
             # Falta el código de seguridad ANTES de emitir: no se generó nada, aunque el ticket ya estuviera
             # autorizado de un intento anterior. Espera a que el usuario toque «Resolver código».
             if res.estado == "requiere_usuario" and res.fase != "emitir":
