@@ -1,0 +1,34 @@
+# Deprisa Estacionamientos (facturasdeprisa.com). Sin CAPTCHA.
+#
+# Verificado en el portal real el 14/dic con un ticket de Plaza Juárez:
+# - La portada (default.aspx) pide elegir sucursal por imagen (#img1 = Plaza Juárez). Luego "INGRESAR RFC" (#txtRfcCliente_I)
+#   y el botón BUSCAR (es un <span>; se localiza con texto=BUSCAR, no aparece en la lista de elementos).
+# - Pantalla "CAPTURA DE BOLETO": #txtReciboCliente (Recibo = "No. Transaccion"), #txtNumeroBoletoCliente (el boleto,
+#   "Ticket Aparc. ... No.025035"; el portal lo muestra sin ceros: 25035), #txtEmailCliente (llega precargado con el
+#   correo de OTRA persona: siempre se sobrescribe) y AGREGAR BOLETO, que llena la tabla con fechas y total ($60.00).
+# - El botón final es "OBTENER FACTURA" (no se hizo clic). SIN VERIFICAR: la pantalla posterior y las descargas;
+#   por eso la receta queda en borrador.
+# - Plazo: 30 días desde la emisión.
+nombre: deprisa
+estado: borrador
+variables:
+  url: https://www.facturasdeprisa.com/default.aspx
+pasos:
+  - ir: "{url}"
+  - clic: "#img1"
+  - esperar_texto: ["INGRESAR RFC"]
+  - escribir:
+      "#txtRfcCliente_I": "{perfil.rfc}"
+  - esperar: 1
+  - clic: "texto=BUSCAR"
+  - esperar_texto: ["CAPTURA DE BOLETO"]
+  - llenar:
+      "#txtReciboCliente": "{ticket.texto|recibo_texto}"
+      "#txtNumeroBoletoCliente": "{ticket.ticket_aparcamiento|sin_ceros}"
+      "#txtEmailCliente": "{perfil.correo}"
+  - clic: "texto=AGREGAR BOLETO"
+  - esperar: 4
+  - verificar_total: true
+emitir:
+  - clic: "texto=OBTENER FACTURA"
+  - esperar: 10
