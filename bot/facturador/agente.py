@@ -23,7 +23,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
-from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout
 
 from . import motor
 from .motor import Resultado, PortalError, RequiereUsuario, RecetaIncompleta
@@ -103,7 +103,19 @@ def observar(page) -> dict:
         page.wait_for_load_state("domcontentloaded", timeout=30_000)
     except PWTimeout:
         pass
-    return page.evaluate(OBSERVAR_JS)
+    for intento in range(3):
+        try:
+            return page.evaluate(OBSERVAR_JS)
+        except PWError as e:
+            # La página siguió navegando (p. ej. a la página de error de Chrome tras una URL que no abre, o un
+            # redireccionamiento por JS): se espera a que asiente y se vuelve a leer
+            if intento == 2 or "context was destroyed" not in str(e):
+                raise
+            time.sleep(1)
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=10_000)
+            except PWTimeout:
+                pass
 
 
 def describir(obs: dict) -> str:
@@ -282,7 +294,15 @@ class Agente:
             return refs[r]
 
         if nombre == "ir":
-            self._paso(page, {"ir": a["url"]}, res, fase)
+            try:
+                self._paso(page, {"ir": a["url"]}, res, fase)
+            except PWTimeout:
+                raise
+            except PWError as e:
+                # Una URL adivinada que no existe (DNS, conexión rechazada, certificado) no es el fin: se le dice
+                # al modelo para que pruebe otra. Antes tumbaba toda la corrida (14/dic, Santa Teresa).
+                raise PortalError(f"esa URL no abre ({str(e).splitlines()[0][:150]}); prueba otra URL "
+                                  "de facturación del comercio o termina con no_puedo si no la conoces") from e
         elif nombre in ("llenar", "seleccionar"):
             valor = str(a["valor"])
             lit = _tiene_literal_sensible(valor, self.sensibles)
