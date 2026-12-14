@@ -604,6 +604,17 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
             # Con receta el motor marca exactamente cuándo empieza a emitir (res.fase); con el agente no hay
             # esa certeza y un ticket autorizado se trata con cuidado
+            # El portal dijo con su propio mensaje que NO pudo facturar y que se intente de nuevo: no se generó
+            # nada, así que se reintenta solo más tarde (30 min, 1 h, 2 h, 4 h) en vez de mandarlo a revisión
+            if portal_pide_reintentar(res):
+                if t["intentos"] >= MAX_INTENTOS:
+                    return terminar(conn, t, worker, "manual",
+                                    f"{(c or {}).get('nombre') or 'el portal'} sigue sin poder generar la factura "
+                                    f"después de {t['intentos']} intentos; lo revisamos nosotros", captura)
+                return terminar(conn, t, worker, "error",
+                                f"{(c or {}).get('nombre') or 'el portal'} no pudo generar la factura en este momento; "
+                                "lo reintentamos solos más tarde", captura,
+                                reintentar_en=1800 * 2 ** min(t["intentos"], 3))
             if res.fase == "emitir" or (emitiendo and not auto and origen != "receta"):
                 llamar_doctor(t, f"falló después de emitir en {(c or {}).get('nombre')}: {res.mensaje}")
                 return terminar(conn, t, worker, "manual",
@@ -649,6 +660,16 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
         return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
+
+
+# El portal rechazó al emitir pero pide intentarlo de nuevo (p. ej. Walmart: "EL TICKET NO PUDO SER FACTURADO,
+# POR FAVOR INTÉNTALO NUEVAMENTE"): la factura NO se generó, es seguro reintentar más tarde
+REINTENTAR_PORTAL = re.compile(r"no (se )?pudo ser factur|int[eé]nt(a|e)lo (nuevamente|de nuevo|m[aá]s tarde)", re.I)
+
+
+def portal_pide_reintentar(res) -> bool:
+    return (getattr(res, "estado", None) == "rechazado" and getattr(res, "fase", None) == "emitir"
+            and bool(REINTENTAR_PORTAL.search(getattr(res, "mensaje", None) or "")))
 
 
 # El portal no encuentra el ticket o dice que un dato no es válido: casi siempre es una mala lectura de la foto
