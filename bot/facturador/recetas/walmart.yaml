@@ -6,7 +6,7 @@
 #   "Número de transacción es incorrecto" (nos pasó: el ticket decía 06987).
 # - Aviso inicial "Aceptar" y luego "Obtener factura".
 # - Tras "Aceptar" en datos fiscales sale "¿Están correctos todos sus datos?" → Continuar.
-# - Pide forma de pago (crédito / débito / monedero) y luego PDF **o** correo (no ambos).
+# - A veces pide forma de pago (crédito / débito / monedero) y luego PDF **o** correo (no ambos).
 # - Con PDF: emite en ese momento y el PDF llega como blob en #invoice_pdf_iframe.
 # - Si falla, alerta «EL TICKET NO PUDO SER FACTURADO, POR FAVOR INTÉNTALO NUEVAMENTE»: no se emitió (14/dic).
 # - El XML solo llega por correo: "Consulta o reenvía tu factura" → ticket → correo (pasos al final).
@@ -39,9 +39,14 @@ pasos:
   - seleccionar: {"[name='Uso Factura']": "{perfil.uso_cfdi}"}
   - clic: "#form_btn_accept"
   - clic: "#dynamic_modal_primary_btn"        # "¿Están correctos todos sus datos?" → Continuar
-  - esperar_texto: "Forma de Pago"
+  # 14/dic (Bodega Aurrera, ticket pagado en efectivo): tras "Continuar" el portal fue directo a /invoiceSelection
+  # (PDF / correo) sin pedir "Forma de Pago". Se espera cualquiera de las dos pantallas y la forma de pago
+  # solo se llena si el portal la pide.
+  - esperar_texto: ["Forma de Pago", "Enviar a correo electrónico"]
   - seleccionar: {"select >> visible=true": "{ticket.forma_pago_sat|forma_pago_texto}"}
+    si_texto: "Forma de Pago"
   - clic: "#form_btn_accept"
+    si_texto: "Forma de Pago"
   - esperar_texto: "Enviar a correo electrónico"
 
 emitir:
