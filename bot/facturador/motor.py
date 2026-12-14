@@ -337,6 +337,8 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
             _ejecutar_accion(page, paso, ctx, res, salida, espera=3)
         except RecetaIncompleta as e:
             res.bitacora.append(f"omitido (opcional: {e})")
+        except PWTimeout:
+            res.bitacora.append("omitido (opcional: el elemento no respondió a tiempo)")
         return
     _ejecutar_accion(page, paso, ctx, res, salida)
     revisar_captcha(page, ctx)
@@ -620,7 +622,12 @@ def _clic(page: Page, selector: str, ctx: dict, res: Resultado, timeout: float =
         nota = selector
     ctx["_ultimo_clic"] = nota
     res.bitacora.append(f"clic en {nota}")
-    el.click()
+    # Un clic de paso opcional (espera corta) no debe colgarse 50 s: Sanborns 2026-12-13 tras emitir, «OK» existía
+    # pero estaba tapado/oculto y el clic opcional agotó el tiempo y tumbó la corrida con la factura ya emitida.
+    if timeout != 10:
+        el.click(timeout=timeout * 1000)
+    else:
+        el.click()
 
 
 def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path, espera: float = 10) -> None:
