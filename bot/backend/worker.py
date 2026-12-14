@@ -518,7 +518,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 # Reparación automática: si la receta (aprendida o escrita) falla antes de emitir por algo que NO
                 # es el ticket (el portal cambió, un menú distinto, un paso que ya no existe...), entra el agente
                 # en ese momento con la receta y el error como guía, y termina la factura.
-                falla_de_receta = (res.estado in ("incompleta", "error")
+                # Walmart 13/dic: «EL TICKET NO PUDO SER FACTURADO» (no_emitida) no es falla de la receta; si entraba
+                # el agente, se quedaba en «listo» y pedía confirmar aunque el perfil factura sin confirmar.
+                falla_de_receta = ((res.estado in ("incompleta", "error") and not res.datos.get("no_emitida"))
                                    or (res.estado == "rechazado" and not res.datos.get("rechazo_portal")))
                 if falla_de_receta and res.fase != "emitir" and usar_agente and (not emitiendo or auto) \
                         and "lento o caído" not in (res.mensaje or ""):

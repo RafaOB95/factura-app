@@ -1201,6 +1201,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
             res.estado, res.mensaje = "incompleta", str(e)
         except NoEmitida as e:
             res.estado, res.mensaje = "error", f"el portal no generó la factura («{e}»); lo reintentamos solos"
+            res.datos["no_emitida"] = True   # lo dijo el portal: no es falla de la receta (no entra el agente)
         except PWTimeout as e:
             res.estado, res.mensaje = "error", ("el portal del comercio está muy lento o caído; "
                                                 f"lo reintentamos solos ({str(e).splitlines()[0][:120]})")
