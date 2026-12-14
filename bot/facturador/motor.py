@@ -212,6 +212,8 @@ FILTROS = {
     "fecha_iso": lambda v: str(v),
     "dia": lambda v: str(datetime.strptime(str(v), "%Y-%m-%d").day),   # para calendarios: "10"
     "sin_ceros": lambda v: str(v).lstrip("0") or "0",                  # folio 000000031019 → 31019
+    # Deprisa (14/dic): el "Recibo 52237" impreso en el ticket es el campo "Recibo" del portal; solo viene en el texto
+    "recibo_texto": lambda v: (re.search(r"Recibo\s*[:#]?\s*(\d{3,})", str(v), re.I) or [None, ""])[1],
     "ultimos7": lambda v: re.sub(r"\D", "", str(v))[-7:],
     "rfc_base": lambda v: str(v)[:-3],        # Chedraui pide el RFC en dos campos
     "homoclave": lambda v: str(v)[-3:],

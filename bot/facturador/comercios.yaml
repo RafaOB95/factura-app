@@ -77,6 +77,13 @@ oxxo:
   receta: oxxo
   modo: auto
 
+deprisa:              # Estacionamientos Deprisa (sin CAPTCHA); receta en borrador, plaza Juárez verificada 14/dic
+  rfc: [DEP9310017T6]
+  alias: [deprisa]
+  dominio: facturasdeprisa.com
+  receta: deprisa
+  modo: auto
+
 # --- Con CAPTCHA visible: flujo asistido (la app llena todo y el usuario escribe el código)
 chedraui:
   rfc: [TCH850701RM1]
