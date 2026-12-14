@@ -11,6 +11,7 @@
 # - Al emitir manda la factura al correo y muestra iconos pdf.png / xml.png que descargan data: URLs.
 nombre: sanborns
 estado: borrador
+rechazo_candidato: "no (fue )?encontrad"   # si no reconoce el número, el motor prueba los otros números del ticket
 variables:
   # Clic en el elemento visible cuyo texto (sin acentos ni mayúsculas) es exactamente `txt`
   clic_texto: >-
@@ -26,7 +27,8 @@ pasos:
   - clic: "texto=Facturar Ahora"
   # (Ids revisados el 2026-12-03: el portal cambió de diseño desde noviembre y ahora usa ids fijos)
   - escribir: {"#buscar-rfc input": "{perfil.rfc}"}
-  - clic: "ion-button:has-text('Buscar')"
+  # 14/dic: el portal cambió otra vez (ahora pide «Tipo de RFC») y «Buscar» ya no es ion-button
+  - clic: "texto=Buscar"
   - esperar: 5
   - escribir:
       "#fact-razon input": "{perfil.nombre}"

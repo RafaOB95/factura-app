@@ -234,7 +234,9 @@ def campos_tendam(t, r, fecha=None):
 
 
 def campos_sanborns(t, r):
-    return {"folio": _primero([r"\b(\d{18})\b"], t)}
+    # Tiendas: número de ticket de 18 dígitos. Restaurante/Café (14/dic): viene impreso con 20 dígitos
+    # (p. ej. 0028…); antes se caía al folio corto de 6 dígitos, que el portal no reconoce.
+    return {"folio": _primero([r"\b(\d{18})\b", r"\b(\d{20})\b"], t)}
 
 
 def campos_san_pablo(t, r):
