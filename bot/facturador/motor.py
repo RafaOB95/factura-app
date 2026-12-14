@@ -181,6 +181,10 @@ class RecetaIncompleta(Exception):
     """La receta llegó a un paso que todavía no conocemos."""
 
 
+class NoEmitida(Exception):
+    """Ya en 'emitir', el portal dijo con su propio mensaje que NO generó la factura: se puede reintentar solo."""
+
+
 @dataclass
 class Resultado:
     estado: str                      # simulado | emitido | requiere_usuario | rechazado | incompleta | error
@@ -775,6 +779,32 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             if m:
                 raise PortalRechazo(m.group(0))
 
+    elif accion == "no_emitida_si_texto":
+        # Después del clic que emite: {textos: [...], hasta: "<selector del resultado>", segundos: 30}.
+        # Espera a que salga el resultado (sigue la receta) o un mensaje del portal que diga que NO facturó.
+        # Walmart 2026-12-14: «EL TICKET NO PUDO SER FACTURADO, POR FAVOR INTÉNTALO NUEVAMENTE» salía en una
+        # alerta y el motor solo veía que faltaba el PDF: el ticket se iba a revisión manual como si quizá se
+        # hubiera emitido.
+        textos = arg.get("textos") if isinstance(arg, dict) else arg
+        hasta = arg.get("hasta") if isinstance(arg, dict) else None
+        limite = time.time() + float((arg.get("segundos") if isinstance(arg, dict) else None) or 30)
+        while True:
+            if hasta:
+                try:
+                    if page.locator(hasta).first.is_visible():
+                        return
+                except Exception:
+                    pass
+            t = texto_pagina(page)
+            for patron in textos:
+                m = re.search(patron, t, re.I)
+                if m:
+                    res.fase = "preparar"   # el portal confirma que no hay factura: no es punto de no retorno
+                    raise NoEmitida(m.group(0))
+            if not hasta or time.time() > limite:
+                return
+            time.sleep(0.5)
+
     elif accion == "verificar_texto":
         esperado = resolver(arg, ctx)
         if esperado not in texto_pagina(page):
@@ -1148,6 +1178,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
             res.datos["rechazo_portal"] = isinstance(e, PortalRechazo)
         except RecetaIncompleta as e:
             res.estado, res.mensaje = "incompleta", str(e)
+        except NoEmitida as e:
+            res.estado, res.mensaje = "error", f"el portal no generó la factura («{e}»); lo reintentamos solos"
         except PWTimeout as e:
             res.estado, res.mensaje = "error", ("el portal del comercio está muy lento o caído; "
                                                 f"lo reintentamos solos ({str(e).splitlines()[0][:120]})")

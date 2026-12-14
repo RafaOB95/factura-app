@@ -8,6 +8,7 @@
 # - Tras "Aceptar" en datos fiscales sale "¿Están correctos todos sus datos?" → Continuar.
 # - Pide forma de pago (crédito / débito / monedero) y luego PDF **o** correo (no ambos).
 # - Con PDF: emite en ese momento y el PDF llega como blob en #invoice_pdf_iframe.
+# - Si falla, alerta «EL TICKET NO PUDO SER FACTURADO, POR FAVOR INTÉNTALO NUEVAMENTE»: no se emitió (14/dic).
 # - El XML solo llega por correo: "Consulta o reenvía tu factura" → ticket → correo (pasos al final).
 # - api/RegistraActualizaCliente responde 400 pero no impide la factura.
 nombre: walmart
@@ -46,7 +47,12 @@ pasos:
 emitir:
   - marcar: "input[name=method][value=pdf]"
   - clic: "#invoice_form_btn_submit"
-  - esperar: 10
+  # A veces el portal contesta «EL TICKET NO PUDO SER FACTURADO, POR FAVOR INTÉNTALO NUEVAMENTE» (14/dic):
+  # no hay factura y se reintenta solo, en vez de mandarlo a revisión como si quizá se hubiera emitido.
+  - no_emitida_si_texto:
+      textos: ["[^.\\n]*no pudo ser facturado[^.\\n]*"]
+      hasta: "#invoice_pdf_iframe"
+      segundos: 40
   - descargar:
       "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#invoice_pdf_iframe", modo: src}
   # El XML: se reenvía al correo del perfil (Walmart no lo deja bajar en pantalla)
