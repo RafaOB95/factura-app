@@ -509,6 +509,10 @@ def verificar_antes_de_emitir(page: Page, ctx: dict, res: Resultado) -> None:
         # Palacio de Hierro: el nombre se captura en una pantalla anterior y la final solo lista productos
         criticos.remove("nombre")
         res.bitacora.append("el nombre no se repite en la pantalla final; se capturó desde el perfil antes")
+    if "nombre" in criticos and ctx.get("_nombre_por_rfc") and ctx.get("_rfc_capturado"):
+        # Deprisa (verificado 14/dic): el portal nunca muestra ni pide el nombre; lo toma del RFC que escribimos
+        criticos.remove("nombre")
+        res.bitacora.append("el portal no muestra el nombre; lo resuelve por el RFC capturado desde el perfil")
     if criticos and not ctx.get("_verificado"):
         # Portal nuevo o en revisión: sin ver RFC y total no se arriesga una factura
         raise DatosNoCoinciden(f"no pudimos confirmar en el portal: {', '.join(criticos)}. No emitimos nada; lo revisamos.")
@@ -1161,7 +1165,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
            "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil,
-           "_verificado": verificado}
+           "_verificado": verificado, "_nombre_por_rfc": bool(receta.get("nombre_por_rfc"))}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"

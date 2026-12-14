@@ -11,6 +11,8 @@
 # - Plazo: 30 días desde la emisión.
 nombre: deprisa
 estado: borrador
+# Verificado 14/dic: ninguna pantalla pide ni muestra el nombre del receptor (solo el RFC); el candado no debe exigirlo.
+nombre_por_rfc: true
 variables:
   url: https://www.facturasdeprisa.com/default.aspx
 pasos:
