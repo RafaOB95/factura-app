@@ -1090,6 +1090,22 @@ async function alEntrar(session) {
       }
     }).subscribe();
 }
+// Al volver a la app (sobre todo la nativa del iPhone, donde iOS corta la conexión en segundo plano) se recargan
+// los tickets: si no, la pantalla se quedaba con el estado viejo y no salían «Resolver código» ni «Facturar» (13/dic).
+// Mientras está a la vista también se recarga cada 20 s, por si la conexión en vivo se cayó.
+async function refrescar() {
+  if (!usuario || document.visibilityState !== "visible") return;
+  const escribiendo = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if (escribiendo) return;   // no borrar un código o un dato a medio escribir
+  try {
+    const antes = JSON.stringify([tickets, facturas]);
+    await cargar();
+    if (JSON.stringify([tickets, facturas]) !== antes) pintarSuave();
+  } catch (_) {}
+}
+document.addEventListener("visibilitychange", refrescar);
+window.addEventListener("focus", refrescar);
+setInterval(refrescar, 20000);
 // Desde el atajo de Apple Pay (o un enlace): …/#foto abre directo la pantalla de la foto
 window.addEventListener("hashchange", () => {
   if (location.hash !== "#foto" || !usuario || !perfil) return;

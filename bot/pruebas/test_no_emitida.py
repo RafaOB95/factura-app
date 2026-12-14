@@ -54,6 +54,8 @@ def test_walmart_no_pudo_ser_facturado_se_reintenta(tmp_path):
     assert res.estado == "error", res.mensaje
     assert res.fase == "preparar"      # el worker lo reintenta solo, no lo manda a revisión manual
     assert "NO PUDO SER FACTURADO" in res.mensaje
+    # Lo dijo el portal: el worker no debe mandar al agente a «reparar» la receta (se quedaba en «listo»)
+    assert res.datos.get("no_emitida") is True
 
 
 def test_walmart_con_pdf_sigue_normal(tmp_path):
