@@ -57,6 +57,13 @@ parrot:               # Parrot Software: muchos restaurantes; se reconoce por el
   receta: parrot
   modo: auto
 
+efectifactura:        # eGas: gasolineras que facturan en www.efectifactura.com (receta en borrador, sin emitir)
+  rfc: [ESC120529P76]  # Estación de Servicio Corceles (ticket real 11/12/2026)
+  alias: [corceles, efectifactura]
+  dominio: efectifactura.com
+  receta: efectifactura
+  modo: auto
+
 costco:
   alias: [costco]
   receta: costco
