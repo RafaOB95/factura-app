@@ -946,18 +946,33 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 import base64
                 limite, cuerpo = time.time() + float(spec.get("segundos", 40)), b""
                 while True:
-                    b64 = page.evaluate("""async el => {
-                        const src = el.src || el.data || el.href || '';
+                    info = page.evaluate("""async el => {
+                        let src = el.src || el.data || el.href || '';
                         if (!src || src === 'about:blank' || src === location.href) return null;
+                        // visor con el archivo en el parámetro (p. ej. viewer.html?file=blob:...)
+                        const m = src.match(/[?&]file=([^&]+)/);
+                        if (m) { try { src = decodeURIComponent(m[1]); } catch (e) {} }
                         try {
                             const b = await (await fetch(src)).blob();
                             const u = new Uint8Array(await b.arrayBuffer());
                             let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
-                            return btoa(s);
-                        } catch (e) { return null; }
+                            return {src: src, b64: btoa(s)};
+                        } catch (e) { return {src: src, b64: null}; }
                     }""", localizar(page, spec["selector"]).element_handle())
-                    cuerpo = base64.b64decode(b64) if b64 else b""
-                    if cuerpo and (not destino.suffix.lower() == ".pdf" or cuerpo.lstrip()[:5] == b"%PDF-"):
+                    cuerpo = base64.b64decode(info["b64"]) if info and info.get("b64") else b""
+                    if destino.suffix.lower() == ".pdf":
+                        pdf = _pdf_de_cuerpo(cuerpo)
+                        # Si el fetch del navegador no sirvió pero el src es una liga http(s), con la sesión del navegador
+                        if not pdf and info and re.match(r"https?://", info.get("src") or ""):
+                            try:
+                                rr = page.request.get(info["src"])
+                                pdf = _pdf_de_cuerpo(rr.body()) if rr.ok else None
+                            except Exception:
+                                pdf = None
+                        if pdf:
+                            cuerpo = pdf
+                            break
+                    elif cuerpo:
                         break
                     if time.time() > limite:
                         raise PortalError(f"{nombre}: el visor del portal nunca trajo el archivo"
@@ -1128,6 +1143,26 @@ def elegir_opcion(opciones: list, v: str):
 def _normal(s: str) -> str:
     import unicodedata
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()).strip()
+
+
+def _pdf_de_cuerpo(cuerpo: bytes) -> bytes | None:
+    """Devuelve los bytes de un PDF si el cuerpo lo trae: directo, con basura antes del %PDF-, o en base64/data URI
+    (Bodega Aurrera 14/dic: el visor traía «otra cosa, no un PDF»). None si no es un PDF."""
+    import base64
+    if not cuerpo:
+        return None
+    ini = cuerpo[:1024].find(b"%PDF-")
+    if ini >= 0:
+        return cuerpo[ini:]
+    txt = cuerpo.strip()
+    if txt[:5] == b"data:" and b"," in txt[:100]:
+        txt = txt.split(b",", 1)[1]
+    try:
+        dec = base64.b64decode(txt, validate=False)
+    except Exception:
+        return None
+    ini = dec[:1024].find(b"%PDF-")
+    return dec[ini:] if ini >= 0 else None
 
 
 def _url_abs(page: Page, href: str) -> str:
