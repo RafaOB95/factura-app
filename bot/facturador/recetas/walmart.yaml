@@ -39,9 +39,13 @@ pasos:
   - seleccionar: {"[name='Uso Factura']": "{perfil.uso_cfdi}"}
   - clic: "#form_btn_accept"
   - clic: "#dynamic_modal_primary_btn"        # "¿Están correctos todos sus datos?" → Continuar
-  - esperar_texto: "Forma de Pago"
+  # Si se pagó en EFECTIVO, Walmart se salta la pantalla de forma de pago y va directo a PDF/correo
+  # (ticket de $12 del 14/dic: la receta esperaba «Forma de Pago» y fallaba)
+  - esperar_texto: ["Forma de Pago", "Enviar a correo electrónico"]
   - seleccionar: {"select >> visible=true": "{ticket.forma_pago_sat|forma_pago_texto}"}
+    si_texto: "Forma de Pago"
   - clic: "#form_btn_accept"
+    si_texto: "Forma de Pago"
   - esperar_texto: "Enviar a correo electrónico"
 
 emitir:
