@@ -1,0 +1,44 @@
+# eGas / EFECTIFACTURA (www.efectifactura.com): portal de gasolineras (p. ej. Estación de Servicio Corceles). Sin CAPTCHA.
+#
+# Recorrido verificado el 14/dic/2026 hasta el formulario fiscal, SIN emitir:
+# - Pantalla 1: N° ticket, N° estación (ej. 03282) y Hora de compra (HH:MM:SS), todo del ticket. «BUSCAR» es un
+#   <a>, no un <button> (el agente se perdía y tocaba el ícono «help»).
+# - Al buscar aparece el formulario con la tabla de partidas y el Total (se verifica contra el ticket).
+# - Para capturar a mano hay que marcar «No gracias, usaré mi RFC» (checkbox de Materialize: se pulsa su <label>).
+# - Uso CFDI y Régimen son menús de Materialize (sin <select> ni roles): se abren con clic y la opción se
+#   elige por su NOMBRE (no muestran el código del SAT).
+# - La forma de pago viene deshabilitada con la del ticket. El botón final es <a name="generate"> «FACTURAR».
+# SIN VERIFICAR: la pantalla posterior a FACTURAR (descarga del XML/PDF).
+nombre: efectifactura
+estado: borrador
+variables:
+  url: https://www.efectifactura.com/
+pasos:
+  - ir: "{url}"
+  - escribir:
+      "#ticketNumber": "{ticket.folio}"
+  - escribir:
+      "#stationNumber": "{ticket.estacion}"
+  - escribir:
+      "#time": "{ticket.texto|hora_compra}"
+  - clic: "texto=BUSCAR"
+  - esperar_texto: ["Datos fiscales del receptor", "Captura manual de datos"]
+  - verificar_total: true
+  - clic: "texto=No gracias, usaré mi RFC"
+  - esperar: 1
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+      "#nombre": "{perfil.nombre}"
+      "#email": "{perfil.correo}"
+      "#domicilioFiscalReceptor": "{perfil.cp}"
+  - clic: "#usoCfdiDiv > div > input"
+  - esperar: 1
+  - clic: "texto={perfil.uso_cfdi|uso_nombre}"
+  - esperar: 1
+  - clic: "#regimenFiscalReceptorDiv > div > input"
+  - esperar: 1
+  - clic: "texto={perfil.regimen|regimen_nombre}"
+  - esperar: 1
+emitir:
+  - clic: "name=generate"
+  - esperar: 5

@@ -215,7 +215,9 @@ FILTROS = {
     # Deprisa (14/dic): el "Recibo 52237" impreso en el ticket es el campo "Recibo" del portal; solo viene en el texto
     "recibo_texto": lambda v: (re.search(r"Recibo\s*[:#]?\s*(\d{3,})", str(v), re.I) or [None, ""])[1],
     "ultimos7": lambda v: re.sub(r"\D", "", str(v))[-7:],
-    "rfc_base": lambda v: str(v)[:-3],        # Chedraui pide el RFC en dos campos
+    # Hora de compra (HH:MM:SS) del texto del ticket: "Fecha de Compra:11/12/2026 13:06:02" (eGas pide la hora)
+    "hora_compra": lambda v: _hora_compra(v),
+    "rfc_base": lambda v: str(v)[:-3],      # Chedraui pide el RFC en dos campos
     "homoclave": lambda v: str(v)[-3:],
     # Para portales que muestran la descripción en vez de la clave del SAT
     "forma_pago_texto": lambda v: {"01": "Efectivo", "02": "Cheque", "03": "Transferencia",
@@ -224,6 +226,17 @@ FILTROS = {
     "regimen_nombre": lambda v: REGIMENES.get(str(v), str(v)),
     "uso_nombre": lambda v: USOS_CFDI.get(str(v), str(v)),
 }
+
+def _hora_compra(texto) -> str:
+    t = str(texto)
+    # El OCR a veces pega palabras y números ("Fecha deCompra:11/12/202613:06:02"): se busca la hora tras la fecha
+    m = (re.search(r"compra\D{0,5}\d{1,2}/\d{1,2}/\d{4}\s*(\d{1,2}:\d{2}:\d{2})", t, re.I)
+         or re.search(r"\b(\d{1,2}:\d{2}:\d{2})\b", t))
+    if not m:
+        raise RecetaIncompleta("falta la hora de compra en el ticket")
+    h, mi, s = m.group(1).split(":")
+    return f"{int(h):02d}:{mi}:{s}"
+
 
 REGIMENES = {
     "601": "General de Ley Personas Morales", "603": "Personas Morales con Fines no Lucrativos",
