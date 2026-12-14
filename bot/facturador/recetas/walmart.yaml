@@ -47,6 +47,10 @@ emitir:
   - marcar: "input[name=method][value=pdf]"
   - clic: "#invoice_form_btn_submit"
   - esperar: 10
+  # Caso 2026-12-14 (ticket TDA 2829): tras "Facturar" el portal se queda en /invoiceSelection con la alerta
+  # "EL TICKET NO PUDO SER FACTURADO, POR FAVOR INTÉNTALO NUEVAMENTE" (texto leído de la página, no se pudo
+  # reproducir sin emitir). Sin este aviso el fallo parecía "falta #invoice_pdf_iframe".
+  - error_si_texto: ["[^.]*ticket no pudo ser facturado[^.]*"]
   - descargar:
       "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "#invoice_pdf_iframe", modo: src}
   # El XML: se reenvía al correo del perfil (Walmart no lo deja bajar en pantalla)
