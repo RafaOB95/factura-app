@@ -4,7 +4,7 @@
 # - La portada (default.aspx) pide elegir sucursal por imagen (#img1 = Plaza Juárez). Luego "INGRESAR RFC" (#txtRfcCliente_I)
 #   y el botón BUSCAR (es un <span>; se localiza con texto=BUSCAR, no aparece en la lista de elementos).
 # - Pantalla "CAPTURA DE BOLETO": #txtReciboCliente (Recibo = "No. Transaccion"), #txtNumeroBoletoCliente (el boleto,
-#   "Ticket Aparc. ... No.025035"; el portal lo muestra sin ceros: 25035), #txtEmailCliente (llega precargado con el
+#   "Ticket Aparc. ... No.025035", que el lector guarda como folio; el portal lo muestra sin ceros: 25035), #txtEmailCliente (llega precargado con el
 #   correo de OTRA persona: siempre se sobrescribe) y AGREGAR BOLETO, que llena la tabla con fechas y total ($60.00).
 # - El botón final es "OBTENER FACTURA" (no se hizo clic). SIN VERIFICAR: la pantalla posterior y las descargas;
 #   por eso la receta queda en borrador.
@@ -24,7 +24,7 @@ pasos:
   - esperar_texto: ["CAPTURA DE BOLETO"]
   - llenar:
       "#txtReciboCliente": "{ticket.texto|recibo_texto}"
-      "#txtNumeroBoletoCliente": "{ticket.ticket_aparcamiento|sin_ceros}"
+      "#txtNumeroBoletoCliente": "{ticket.folio|sin_ceros}"
       "#txtEmailCliente": "{perfil.correo}"
   - clic: "texto=AGREGAR BOLETO"
   - esperar: 4

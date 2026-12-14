@@ -31,6 +31,7 @@ CATALOGO = {
     "rincon_angeles":  {"rfcs": ["PINO860822U29"], "alias": ["RINCON DE LOS ANGELES", "RINCONDELOSANGELES"]},
     "san_pablo":       {"rfcs": ["PPL961114GZ1"], "alias": ["SAN PABLO", "FARMACIA SAN PABLO", "FARMACIASANPABLO"]},
     "sanborns":        {"rfcs": ["SHE190630V37"], "alias": ["SANBORNS"]},
+    "deprisa":         {"rfcs": ["DEP9310017T6"], "alias": ["DEPRISA"]},
     "tendam":          {"rfcs": ["MME13060519A"], "alias": ["WOMEN'SECRET", "WOMENSECRET", "SPRINGFIELD", "TENDAM", "CORTEFIEL"]},
     "toks":            {"rfcs": ["RTO840921RE4"], "alias": ["TOKS"]},
     "walmart":         {"rfcs": ["NWM9709244W4"], "alias": ["WALMART", "BODEGA AURRERA", "AURRERA", "SAM'S CLUB", "SAMS CLUB", "SAM S CLUB", "SAMSCLUB"]},
@@ -278,8 +279,17 @@ def campos_cinemex(t, r):
             "sucursal_codigo": _primero([r"C[O0]\w{0,2}PLEJ[O0]\s*:?\s*([A-Z]{2,5})\b"], t)}
 
 
+def campos_deprisa(t, r):
+    # Estacionamiento (14/dic): el portal pide el boleto ("Ticket Aparc.Limitado / PJuar No.025035") y el recibo
+    # ("Recibo 52237"). El folio es el boleto; antes el lector genérico tomaba «APARC».
+    return {"folio": _primero([r"\bN[O0]\.?\s*:?\s*(\d{5,})"], t),
+            "recibo": _primero([r"RECIBO\s*[:#]?\s*(\d{3,})"], t)}
+
+
 def campos_genericos(t, r):
-    return {"folio": _primero([r"F[O0][L1I]IO\s*:?\s*#?\s*([A-Z0-9\-]{4,})", r"TICKET\s*:?\s*#?\s*([A-Z0-9\-]{5,})"], t)}
+    # Al menos un dígito: «Ticket Aparc.Limitado» (Deprisa 14/dic) daba el folio «APARC».
+    return {"folio": _primero([r"F[O0][L1I]IO\s*:?\s*#?\s*((?=[A-Z\-]*\d)[A-Z0-9\-]{4,})",
+                               r"TICKET\s*:?\s*#?\s*((?=[A-Z\-]*\d)[A-Z0-9\-]{5,})"], t)}
 
 
 POR_COMERCIO = {
@@ -287,7 +297,7 @@ POR_COMERCIO = {
     "sanborns": campos_sanborns, "chedraui": campos_chedraui, "centro_santa_fe": campos_recibo,
     "powersphere": campos_recibo, "expo_santa_fe": campos_expo, "toks": campos_toks,
     "rincon_angeles": campos_rincon, "san_pablo": campos_san_pablo, "cinemex": campos_cinemex, "g500": campos_genericos,
-    "palacio_de_hierro": campos_palacio,
+    "palacio_de_hierro": campos_palacio, "deprisa": campos_deprisa,
 }
 
 # Campos que vienen en el código de barras del ticket (con su número de dígitos)
@@ -297,7 +307,7 @@ BARRAS_POR_COMERCIO = {"palacio_de_hierro": {"codigo_facturacion": 18},
 # Qué campos necesita cada portal para facturar (si falta alguno, se pide al usuario)
 REQUERIDOS = {
     "oxxo": ["folio", "id_venta"], "alsea": ["folio", "sucursal_codigo"], "walmart": ["tc", "tr"],
-    "tendam": ["folio"], "sanborns": ["folio"], "chedraui": ["folio_largo"], "centro_santa_fe": ["folio"],
+    "tendam": ["folio"], "sanborns": ["folio"], "deprisa": ["folio"], "chedraui": ["folio_largo"], "centro_santa_fe": ["folio"],
     "powersphere": ["folio"], "expo_santa_fe": ["folio"], "toks": ["codigo_facturacion"],
     "san_pablo": ["folio"], "palacio_de_hierro": ["codigo_facturacion"], "cinemex": ["folio", "sucursal_codigo"],
 }
