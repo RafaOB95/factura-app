@@ -975,7 +975,13 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                     elif cuerpo:
                         break
                     if time.time() > limite:
-                        raise PortalError(f"{nombre}: el visor del portal nunca trajo el archivo"
+                        # Walmart 14/dic: tras «Facturar» el visor trajo «otra cosa» y no sabíamos qué; se deja en la
+                        # bitácora (diagnósticos) el tipo de src y el inicio de lo que trajo para ver la causa real.
+                        src = page.evaluate("el => String(el.src || el.data || el.href || '')",
+                                            localizar(page, spec["selector"]).element_handle())
+                        res.bitacora.append(f"visor: src={src.split(':', 1)[0] or 'vacío'}:… ({len(src)} car.), "
+                                            f"{len(cuerpo)} bytes, inicio={cuerpo[:80]!r}")
+                        raise PortalError(f"{resolver(nombre, ctx)}: el visor del portal nunca trajo el archivo"
                                           + (" (trae otra cosa, no un PDF)" if cuerpo else ""))
                     time.sleep(1)
                 destino.write_bytes(cuerpo)
