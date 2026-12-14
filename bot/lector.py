@@ -112,6 +112,10 @@ def buscar_rfcs(texto: str) -> list[str]:
         letras = 4 if r[3].isalpha() and len(r) >= 13 else 3
         r = r[:letras] + r[letras:letras + 6].replace("O", "0").replace("I", "1").replace("L", "1") + r[letras + 6:]
         r = r[:13] if letras == 4 else r[:12]
+        # La parte numérica es una fecha AAMMDD: "SUC.1000077CC" (sucursal) da mes 00 y no es RFC
+        mes, dia = int(r[letras + 2:letras + 4]), int(r[letras + 4:letras + 6])
+        if not (1 <= mes <= 12 and 1 <= dia <= 31):
+            continue
         if RFC_RE.fullmatch(r) and r not in vistos:
             vistos.append(r)
     return vistos
