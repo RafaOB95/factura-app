@@ -72,6 +72,20 @@ def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None
     return estado
 
 
+def terminar_simulado(conn, t: dict, worker: str, perfil: dict, emitiendo: bool) -> str:
+    """El portal reconoció el ticket pero no se emitió (p. ej. lo terminó el agente de IA en modo prueba, o el portal no
+    mostró el total al final). Si el perfil factura sin confirmar —lo que Rafa pidió—, NO se le pregunta: se autoriza
+    solo y vuelve a la fila para emitir en la siguiente vuelta. Solo se queda en «listo» si el perfil pide confirmar,
+    o si ya venía autorizado y aun así no emitió (para no dar vueltas sin fin)."""
+    if (perfil or {}).get("emitir_sin_confirmar") and not emitiendo:
+        estado = terminar(conn, t, worker, "por_emitir", "el portal reconoce el ticket; facturando")
+        # terminar_trabajo borra la autorización al cambiar de estado: se pone después
+        conn.execute("""update tickets set autorizado_en = now(), proximo_intento = now()
+                        where id = %s and estado = 'por_emitir'""", (t["id"],))
+        return estado
+    return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
+
+
 def rutear(conn, t: dict) -> dict | None:
     if t.get("comercio_clave"):
         return conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
@@ -582,7 +596,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                     captura)
 
             if res.estado == "simulado":
-                return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
+                return terminar_simulado(conn, t, worker, perfil, emitiendo)
             if res.estado == "emitido":
                 return guardar_factura(conn, almacen, t, worker, perfil, c, res)
 
