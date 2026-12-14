@@ -42,3 +42,7 @@ pasos:
 emitir:
   - clic: "name=generate"
   - esperar: 5
+  # 14/dic/2026: la pantalla posterior a FACTURAR no se pudo ver sin emitir (el ticket de Corceles ya se emitió y
+  # el portal solo la mandó por correo). descargar_auto busca los botones/enlaces de XML y PDF y, si no hay,
+  # no falla: queda en la bitácora para ajustar el selector con la siguiente factura real.
+  - descargar_auto: {}
