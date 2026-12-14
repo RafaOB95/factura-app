@@ -215,6 +215,10 @@ FILTROS = {
     # Deprisa (14/dic): el "Recibo 52237" impreso en el ticket es el campo "Recibo" del portal; solo viene en el texto
     "recibo_texto": lambda v: (re.search(r"Recibo\s*[:#]?\s*(\d{3,})", str(v), re.I) or [None, ""])[1],
     "ultimos7": lambda v: re.sub(r"\D", "", str(v))[-7:],
+    # Gasolineras con EfectiFactura (14/dic): piden la hora de la compra (13:06:02) y el campo solo acepta dígitos
+    "hora_compra": lambda v: (re.search(r"(?:compra|venta|fecha)[^\n]*?(\d{1,2}:\d{2}:\d{2})", str(v), re.I)
+                              or re.search(r"(\d{1,2}:\d{2}:\d{2})", str(v)) or [None, ""])[1],
+    "solo_digitos": lambda v: re.sub(r"\D", "", str(v)),
     "rfc_base": lambda v: str(v)[:-3],        # Chedraui pide el RFC en dos campos
     "homoclave": lambda v: str(v)[-3:],
     # Para portales que muestran la descripción en vez de la clave del SAT

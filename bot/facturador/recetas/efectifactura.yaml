@@ -1,0 +1,59 @@
+# EfectiFactura — plataforma de facturación de gasolineras (p. ej. Estación de Servicio Corceles, RFC ESC120529P76).
+# Sin CAPTCHA. Verificado el 14/dic en el portal real, hasta antes de emitir:
+# - Primer formulario: #ticketNumber (TICKET: 00000016092598), #stationNumber (EST 03282) y #time (hora de la compra;
+#   el campo tiene máscara: se teclean solo los dígitos «130602» y queda «13:06:02»). «BUSCAR» es <a name=searchTicket>.
+# - Con un ticket válido muestra «Datos fiscales del receptor»: CUC opcional o captura manual (#rfc, #nombre, #email,
+#   #domicilioFiscalReceptor) y selects de Materialize (ocultos): #regimenFiscalReceptor, #usoCfdi, #idformaPago.
+# - «Facturar» es <a name=generate onclick="bill(this)">. SIN VERIFICAR la pantalla después de emitir: se espera a salir
+#   del formulario y se buscan los botones de XML/PDF de forma genérica (si no hay, la factura llega por correo).
+# - El agente de IA no pudo (14/dic): la hora con máscara no aceptaba fill() y no se activaba la búsqueda.
+# - La página trae fijo el ícono «error» de Material («error AVISO IMPORTANTE»): nunca buscar la palabra «error» sola.
+# - Plazo: solo dentro del mismo mes del consumo.
+nombre: efectifactura
+estado: borrador
+variables:
+  # Asigna un <select> de Materialize (oculto) y avisa al framework
+  mselect: >-
+    ((id, v) => { const s = document.getElementById(id); if (!s) return false;
+      const o = [...s.options].find(o => o.value === v); if (!o) return false;
+      s.value = v; s.dispatchEvent(new Event('change', {bubbles: true}));
+      try { if (window.M && M.FormSelect) M.FormSelect.init(s); else if (window.$ && $(s).formSelect) $(s).formSelect(); } catch (e) {}
+      return true; })
+pasos:
+  - ir: https://www.efectifactura.com/
+  - escribir:
+      "#ticketNumber": "{ticket.folio}"
+      "#stationNumber": "{ticket.estacion|solo_digitos}"
+      "#time": "{ticket.texto|hora_compra|solo_digitos}"
+  - clic: "a[name=searchTicket]"
+  - esperar_js:
+      codigo: "/Datos fiscales del receptor|no (fue |se )?encontr|no existe|ya (fue|ha sido|se encuentra) factur|inv[aá]lid/i.test((document.body && document.body.innerText) || '')"
+      segundos: 30
+  - error_si_texto: ["[^.\\n]*no (fue |se )?encontr[^.\\n]*", "[^.\\n]*no existe[^.\\n]*",
+                     "[^.\\n]*ya (fue|ha sido|se encuentra) factur[^.\\n]*", "[^.\\n]*fuera de(l)? (mes|plazo|periodo)[^.\\n]*"]
+  - esperar_texto: "Datos fiscales del receptor"
+  - marcar: "#byRFC"
+    opcional: true
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+      "#nombre": "{perfil.nombre}"
+      "#email": "{perfil.correo}"
+      "#domicilioFiscalReceptor": "{perfil.cp}"
+  - exigir_js:
+      codigo: "{mselect}('regimenFiscalReceptor', '{perfil.regimen}') && {mselect}('usoCfdi', '{perfil.uso_cfdi}')"
+      mensaje: "EfectiFactura no aceptó el régimen o el uso de CFDI"
+  - exigir_js:
+      codigo: "{mselect}('idformaPago', '{ticket.forma_pago_sat}') || true"
+      mensaje: "no se pudo elegir la forma de pago"
+  - exigir_js:
+      codigo: "document.getElementById('rfc').value.toUpperCase() === '{perfil.rfc}'"
+      mensaje: "el portal no aceptó el RFC"
+
+emitir:
+  - clic: "a[name=generate]"
+  - esperar_js:
+      codigo: "(t => !/Datos fiscales del receptor/.test(t) || /UUID|folio fiscal|se (gener|envi)[oó] (tu|su|la) factura/i.test(t))((document.body && document.body.innerText) || '')"
+      segundos: 90
+      mensaje: "el portal no confirmó la factura"
+  - error_si_texto: ["[^.\\n]*no (se )?(pudo|fue posible) (generar|timbrar|emitir)[^.\\n]*"]
+  - descargar_auto: {}
