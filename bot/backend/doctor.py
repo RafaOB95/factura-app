@@ -155,10 +155,10 @@ def relevo_captcha(puente: Path, t: dict, alto) -> None:
                 c.execute("""update tickets set captcha_path = %s, captcha_pedido = now(), captcha_respuesta = null,
                              captcha_accion = null, captcha_opciones = '{"otra": false, "audio": false}'::jsonb,
                              mensaje = %s where id = %s""",
-                          (ruta, aviso or "estamos ajustando este portal: escribe el código para continuar", t["id"]))
+                          (ruta, aviso or "escribe el código de la imagen para continuar con tu factura", t["id"]))
                 from . import avisos   # al dueño del ticket, en su celular (además del aviso de sistema)
                 avisos.avisar_usuario(c, t["user_id"], "Necesitamos tu código",
-                                      f"Para arreglar {t['datos'].get('comercio') or 'este portal'}: toca aquí y "
+                                      f"Para facturar {t['datos'].get('comercio') or 'tu ticket'}: toca aquí y "
                                       "escribe el código de la imagen (tienes 10 minutos).", t["id"], accion="codigo")
                 avisar("El doctor necesita un código",
                        f"Para arreglar {t['datos'].get('comercio') or 'este portal'}: abre la app y escribe el código "

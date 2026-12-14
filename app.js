@@ -16,10 +16,17 @@ const ESTADOS = {
   facturado:        { t: "Facturado",            c: "p-ok" },
   requiere_usuario: { t: "Necesita tu ayuda",    c: "p-warn" },
   rechazado:        { t: "Rechazado",            c: "p-bad" },
-  manual:           { t: "Lo estamos resolviendo", c: "p-warn" },
-  error:            { t: "Reintentando",         c: "p-bad" },
+  manual:           { t: "En proceso",           c: "p-info p-run" },
+  error:            { t: "En proceso",           c: "p-info p-run" },
   vencido:          { t: "Vencido",              c: "p-muted" },
 };
+// Lo que ve el cliente: nada de detalles internos (selectores, recetas, "ajustando el portal"...). Si el mensaje del
+// bot suena técnico, se cambia por uno genérico; los mensajes claros del portal ("ticket no encontrado") sí se muestran.
+const TECNICO = /clic|selector|receta|agente|doctor|ajustando|revisamos|revisando|portal no mostr|no encontr[ée] '|timeout|error:|[\[\]{}<>]|#[a-z_]/i;
+function mensajeCliente(m) {
+  if (!m) return "";
+  return TECNICO.test(m) ? "El portal no aceptó el ticket. Revisa que los datos coincidan con tu ticket." : m;
+}
 const USOS = [["G03", "Gastos en general"], ["G01", "Adquisición de mercancías"], ["D01", "Honorarios médicos"],
               ["S01", "Sin efectos fiscales"]];
 const REGIMENES = [["612", "612 · Act. empresariales y profesionales"], ["626", "626 · RESICO"],
@@ -457,7 +464,7 @@ function formCorregir(t) {
     `<label class="campo${marca(k)}" for="k_${k}">${et}${ay ? ` <span class="mini">· ${esc(ay)}</span>` : ""}
        <input class="mono" id="k_${k}" data-corr="${k}" type="text" autocomplete="off" value="${esc(d[k] ?? "")}"></label>`).join("");
   return `<div class="caja ${t.estado === "rechazado" ? "error" : "aviso"}">
-      <p>${esc(t.mensaje || "Revisa los datos que leímos del ticket.")}</p>
+      <p>${esc(mensajeCliente(t.mensaje) || "Revisa los datos que leímos del ticket.")}</p>
       <label class="campo${marca("comercio_clave")}" for="kCom">Comercio<select id="kCom"><option value="">No está en la lista: que el bot lo busque</option>${opciones}</select></label>
       ${campos}
       <div class="dos">
@@ -571,7 +578,7 @@ async function pintarHoja() {
   else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
   else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
-  else if (t.estado === "manual" || t.estado === "error") accion = t.mensaje ? `<div class="caja"><p>${esc(t.mensaje)}</p></div>` : "";
+  else if (t.estado === "manual" || t.estado === "error") accion = `<div class="caja"><p>Estamos generando tu factura. Te avisamos en cuanto esté lista.</p></div>`;
   else if (t.estado === "subido") accion = `<div class="caja"><p>Leyendo tu ticket… Te avisamos aquí cuando la factura esté lista.</p></div>`;
   if (!fs.length && !t.datos?.duplicado_de && ["manual", "error", "rechazado", "listo", "leido", "vencido"].includes(t.estado) && !t.captcha_pedido)
     accion += `<div class="caja"><p class="mini">¿Ya te llegó la factura por correo? Súbela y la guardamos aquí.</p>
