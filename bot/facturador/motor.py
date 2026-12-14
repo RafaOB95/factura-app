@@ -925,16 +925,30 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                     raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
                 destino.write_bytes(r.body())
             elif modo == "src":
-                # El archivo ya está en la página: iframe/embed con src blob: o data: (p. ej. PDF en pantalla)
-                b64 = page.evaluate("""async el => {
-                    const src = el.src || el.data || el.href;
-                    const b = await (await fetch(src)).blob();
-                    const u = new Uint8Array(await b.arrayBuffer());
-                    let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
-                    return btoa(s);
-                }""", el.element_handle())
+                # El archivo ya está en la página: iframe/embed con src blob: o data: (p. ej. PDF en pantalla).
+                # Bodega Aurrera 14/dic: Walmart pinta el iframe visible SIN src y se lo pone después; bajar el src
+                # vacío daba el HTML de la página («PDF» ilegible). Se espera a que el src traiga el archivo.
                 import base64
-                destino.write_bytes(base64.b64decode(b64))
+                limite, cuerpo = time.time() + float(spec.get("segundos", 40)), b""
+                while True:
+                    b64 = page.evaluate("""async el => {
+                        const src = el.src || el.data || el.href || '';
+                        if (!src || src === 'about:blank' || src === location.href) return null;
+                        try {
+                            const b = await (await fetch(src)).blob();
+                            const u = new Uint8Array(await b.arrayBuffer());
+                            let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
+                            return btoa(s);
+                        } catch (e) { return null; }
+                    }""", localizar(page, spec["selector"]).element_handle())
+                    cuerpo = base64.b64decode(b64) if b64 else b""
+                    if cuerpo and (not destino.suffix.lower() == ".pdf" or cuerpo.lstrip()[:5] == b"%PDF-"):
+                        break
+                    if time.time() > limite:
+                        raise PortalError(f"{nombre}: el visor del portal nunca trajo el archivo"
+                                          + (" (trae otra cosa, no un PDF)" if cuerpo else ""))
+                    time.sleep(1)
+                destino.write_bytes(cuerpo)
             else:
                 with page.expect_download(timeout=60_000) as d:
                     el.click()
