@@ -11,7 +11,6 @@
 # - Al emitir manda la factura al correo y muestra iconos pdf.png / xml.png que descargan data: URLs.
 nombre: sanborns
 estado: borrador
-rechazo_candidato: "no (fue )?encontrad"   # si no reconoce el número, el motor prueba los otros números del ticket
 variables:
   # Clic en el elemento visible cuyo texto (sin acentos ni mayúsculas) es exactamente `txt`
   clic_texto: >-
@@ -27,7 +26,7 @@ pasos:
   - clic: "texto=Facturar Ahora"
   # (Ids revisados el 2026-12-03: el portal cambió de diseño desde noviembre y ahora usa ids fijos)
   - escribir: {"#buscar-rfc input": "{perfil.rfc}"}
-  # 14/dic: el portal cambió otra vez (ahora pide «Tipo de RFC») y «Buscar» ya no es ion-button
+  # (2026-12-13: «Buscar» ahora es un <button> normal, ya no un ion-button)
   - clic: "texto=Buscar"
   - esperar: 5
   - escribir:
@@ -39,21 +38,16 @@ pasos:
       codigo: "{ion_valor}('regimenFiscal', '{perfil.regimen}') && {ion_valor}('usoFactura', '{perfil.uso_cfdi}')"
       mensaje: "Sanborns no aceptó el régimen o el uso de CFDI"
   - escribir:
-      "input[name=idt0]": "{ticket.folio}"
+      # (2026-12-13: el portal rechazó el folio de 6 dígitos; pide el «No. de Ticket» largo del pie del comprobante)
+      "input[name=idt0]": "{ticket.no_de_ticket}"
       "input[name=idc0]": "{ticket.total|entero_si_cabe}"
   - captcha_usuario: {imagen: "img[src^='data:image']", campo: "#txt-captcha"}
-  - clic: "texto=FACTURAR"
+  # (2026-12-13: "texto=FACTURAR" caía en un párrafo de ayuda; el botón real es button[type=submit])
+  - clic: "button[type=submit]:has-text('Facturar')"
   - esperar: 3
   - error_si_texto: ["[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
                      "[^.]*c[oó]digo[^.]*incorrect[oa][^.]*", "[^.]*fuera del? (tiempo|plazo)[^.]*"]
-  # Modal de forma de pago
-  - clic: "xpath=//*[contains(normalize-space(text()),'Forma de Pago')]/following::ion-select[1]"
-  - esperar: 1
-  - exigir_js:
-      codigo: "{clic_texto}('ion-item, ion-select-option, button, .select-interface-option, ion-radio, ion-label', '{ticket.forma_pago_sat|forma_pago_texto}')"
-      mensaje: "Sanborns no ofrece la forma de pago {ticket.forma_pago_sat|forma_pago_texto}"
-  - esperar: 1
-  - clic: "texto=Aceptar"
+  # (2026-12-13: ya no aparece el modal de forma de pago; «Facturar» va directo a la confirmación)
   - esperar_texto: "Está seguro que los datos son correctos"
   - verificar_texto: "{perfil.rfc}"
   - verificar_texto: "{perfil.uso_cfdi}"

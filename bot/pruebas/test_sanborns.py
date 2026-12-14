@@ -32,9 +32,9 @@ def test_buscar_ya_no_exige_ion_button():
         nav.close()
 
 
-def test_receta_prueba_otros_numeros_si_no_lo_encuentra():
-    import re
-    assert re.search(RECETA["rechazo_candidato"], "El ticket no fue encontrado", re.I)
+def test_receta_usa_el_numero_largo_del_ticket():
+    paso = next(p for p in RECETA["pasos"] if "escribir" in p and "input[name=idt0]" in p["escribir"])
+    assert paso["escribir"]["input[name=idt0]"] == "{ticket.no_de_ticket}"
 
 
 def test_lector_toma_numero_de_20_digitos():
