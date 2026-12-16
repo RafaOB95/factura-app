@@ -934,15 +934,11 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                     raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
                 destino.write_bytes(r.body())
             elif modo == "popup":
-                # El botón abre una ventana nueva con el archivo (p. ej. enlace firmado de S3)
+                # El botón abre una ventana nueva con el archivo (enlace firmado de S3, visor con el PDF embebido...)
                 with page.context.expect_page(timeout=30_000) as nueva:
                     el.click()
-                url = nueva.value.url
-                nueva.value.close()
-                r = page.request.get(url)
-                if not r.ok:
-                    raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
-                destino.write_bytes(r.body())
+                if not _bajar_de_ventana(nueva.value, destino):
+                    raise PortalError(f"la ventana emergente de {nombre} no traía el archivo")
             elif modo == "src":
                 # El archivo ya está en la página: iframe/embed con src blob: o data: (p. ej. PDF en pantalla).
                 # Bodega Aurrera 14/dic: Walmart pinta el iframe visible SIN src y se lo pone después; bajar el src
@@ -1057,7 +1053,9 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         base = resolver(arg.get("nombre", "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}"), ctx)
         for ext in ("xml", "pdf"):
             sel = page.evaluate("""ext => {
-                const re = new RegExp('\\b' + ext + '\\b', 'i');
+                // (antes: '\\b' dentro de un string de Python llegaba al navegador como retroceso y NUNCA encontraba
+                // los botones; 16/dic) — se usa un límite de palabra explícito
+                const re = new RegExp('(^|[^a-z0-9])' + ext + '([^a-z0-9]|$)', 'i');
                 const el = [...document.querySelectorAll('a,button,input[type=button],input[type=image],img,span')]
                   .find(e => (e.offsetWidth || e.offsetHeight) && re.test([e.innerText, e.value, e.title, e.alt,
                          e.getAttribute('href'), e.getAttribute('onclick'), e.id, e.className].join(' ')));
@@ -1077,12 +1075,18 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                     if r.ok:
                         destino.write_bytes(r.body())
                 else:
+                    antes = list(page.context.pages)
                     try:
                         with page.expect_download(timeout=20_000) as d:
                             el.click()
                         d.value.save_as(destino)
                     except PWTimeout:
-                        res.bitacora.append(f"el botón de {ext.upper()} no descargó nada")
+                        # A veces la factura sale en una ventana emergente en vez de descargarse
+                        nuevas = [p for p in page.context.pages if p not in antes]
+                        if nuevas and _bajar_de_ventana(nuevas[-1], destino):
+                            res.bitacora.append(f"{ext.upper()} tomado de una ventana emergente")
+                        else:
+                            res.bitacora.append(f"el botón de {ext.upper()} no descargó nada")
                 if destino.exists() and destino.stat().st_size > 100:
                     res.archivos.append(str(destino))
             except Exception as e:
@@ -1173,6 +1177,60 @@ def _pdf_de_cuerpo(cuerpo: bytes) -> bytes | None:
         return None
     ini = dec[:1024].find(b"%PDF-")
     return dec[ini:] if ini >= 0 else None
+
+
+_BAJAR_DE_VENTANA_JS = """async () => {
+    const leer = async src => {
+        if (!src || src === 'about:blank') return null;
+        const m = src.match(/[?&]file=([^&]+)/);   // visor tipo viewer.html?file=...
+        if (m) { try { src = decodeURIComponent(m[1]); } catch (e) {} }
+        try {
+            const b = await (await fetch(src)).blob();
+            const u = new Uint8Array(await b.arrayBuffer());
+            let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
+            return btoa(s);
+        } catch (e) { return null; }
+    };
+    const fuentes = [location.href, ...[...document.querySelectorAll('iframe,embed,object')]
+                       .map(e => e.src || e.data || '')];
+    for (const src of fuentes) { const b = await leer(src); if (b) return b; }
+    // XML mostrado como texto en la ventana
+    const t = (document.body && document.body.innerText) || '';
+    if (/<cfdi:Comprobante/i.test(t)) return btoa(unescape(encodeURIComponent(t)));
+    return null;
+}"""
+
+
+def _bajar_de_ventana(nueva, destino: Path) -> bool:
+    """La factura salió en una ventana emergente (pestaña nueva): se baja lo que muestre (la liga directa, un
+    PDF/XML embebido en iframe/embed o un blob:/data:) y se cierra la ventana. True si se guardó un archivo útil."""
+    import base64
+    try:
+        nueva.wait_for_load_state("domcontentloaded", timeout=30_000)
+    except Exception:
+        pass
+    cuerpo = b""
+    try:
+        if re.match(r"https?://", nueva.url or ""):
+            r = nueva.context.request.get(nueva.url)
+            if r.ok:
+                cuerpo = r.body()
+        es_pdf = destino.suffix.lower() == ".pdf"
+        util = (_pdf_de_cuerpo(cuerpo) if es_pdf else (cuerpo if b"<cfdi:Comprobante" in cuerpo[:5000] or
+                                                       b"cfdi:Comprobante" in cuerpo else None))
+        if not util:
+            b64 = nueva.evaluate(_BAJAR_DE_VENTANA_JS)
+            cuerpo = base64.b64decode(b64) if b64 else b""
+            util = _pdf_de_cuerpo(cuerpo) if es_pdf else (cuerpo if b"cfdi:Comprobante" in cuerpo else None)
+        if util:
+            destino.write_bytes(util)
+            return True
+        return False
+    finally:
+        try:
+            nueva.close()
+        except Exception:
+            pass
 
 
 def _url_abs(page: Page, href: str) -> str:
