@@ -20,6 +20,45 @@ independientes (régimen 612 / RESICO).
 | Base de datos | Supabase (proyecto `cfvpgyxloxdrdsgpgqnn`) | Tablas `tickets`, `facturas`, `perfiles_fiscales`, `comercios`, `eventos` (historial de estados), `diagnosticos`, `doctor_sesiones`, `uso_ia` (costo de IA por ticket), `push_suscripciones`. Fotos y archivos en Storage (bucket `tickets`) |
 | Bot | `bot/` en un servidor AWS Lightsail (`/opt/factura`, servicio `factura-bot`, variables en `/etc/factura.env`). **Se actualiza solo desde `main` cada 5 min** | Lee el ticket (OCR + IA), elige el comercio y su receta, llena el portal con Playwright, emite y guarda XML/PDF |
 
+## Qué hace hoy la app, paso a paso
+
+1. **El usuario sube la foto** (una o varias). Si son varias, la app pregunta si son partes del mismo ticket
+   (se juntan) o tickets distintos (uno por foto). El ticket queda **en cola**; el servidor procesa 3 a la vez y los
+   demás esperan su turno. Un ticket atorado no frena a los demás.
+2. **Lectura.** Un OCR propio con reglas por comercio y, además, Claude leyendo la foto completa. Se cruzan los dos:
+   en lo importante (comercio, total, fecha, portal, forma de pago) manda la IA; si no coinciden, los valores
+   alternativos quedan como candidatos y el portal decide cuál es el bueno. Se sacan comercio, RFC del emisor,
+   folio / código de facturación, total, fecha, forma de pago y la dirección del portal si viene impresa.
+3. **Duplicados.** Si el ticket ya se había subido (mismo comercio, folio y total): si el original ya está facturado
+   se avisa «ya está facturado»; si no, se juntan. Nunca se factura dos veces.
+4. **¿De qué comercio es?** Se busca en el catálogo por RFC del emisor, por el dominio del portal impreso o por el
+   nombre (alias).
+5. **Facturar en el portal**, según el caso:
+   - **Comercio con receta escrita** (YAML en `bot/facturador/recetas/`, p. ej. Walmart, Chedraui, Sanborns): el motor
+     la sigue paso a paso.
+   - **Comercio que ya se aprendió antes** (receta guardada por la IA en `comercios.receta_json`): se reutiliza.
+   - **Comercio nuevo (primera vez)**: el **agente de IA** abre el portal (el impreso en el ticket o, si no abre, el
+     conocido de la cadena), lo navega como una persona, llena los datos y **aprende la receta** para la próxima vez.
+     No busca el portal en internet todavía (pendiente 3).
+   - **Comercio marcado sin facturación automática** en el catálogo: queda en `manual`.
+   - **Comercio que solo factura por WhatsApp, correo o en sucursal**: hoy **no se detecta**; el agente lo intenta,
+     no encuentra portal y el ticket se queda en `manual` (pendiente 1).
+6. **Antes de emitir** se verifica en pantalla que el RFC, el nombre y el total sean los correctos; si algo no cuadra,
+   no se emite.
+7. **Emitir.** Si el perfil está en «facturar sin confirmar» (lo normal), se emite solo; si no, el ticket queda en
+   «Listo para facturar» hasta que el usuario toque «Facturar».
+8. **Si el portal pide un CAPTCHA o un dato** que no tenemos, el ticket pasa a «Necesita tu ayuda» y la app (y el
+   aviso al celular) le pide el código o el dato al usuario.
+9. **Al terminar** se descargan el XML y el PDF, se guardan en la app (tabla `facturas` + Storage) y se avisa al
+   usuario. Si la descarga falla, el ticket queda facturado y la factura le llega al cliente por correo desde el
+   portal.
+10. **Si algo falla:**
+    - Falla de la receta antes de emitir → el agente intenta repararla en ese mismo momento.
+    - Falla temporal del portal (lento, caído, «inténtelo más tarde») → se reintenta solo con esperas crecientes.
+    - Si no se pudo → el **doctor** (en el servidor) y la **tarea automática de Claude Code** investigan, arreglan
+      la receta con una prueba, la aplican y reintentan el ticket. El cliente solo ve «En proceso».
+    - Si falló justo al emitir y no es seguro que la factura no salió → no se reintenta solo (para no duplicar).
+
 ### El bot por dentro
 
 - `bot/backend/worker.py`: toma tickets de la cola (3 en paralelo), decide qué hacer y cambia estados. Leer
