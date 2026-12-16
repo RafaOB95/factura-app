@@ -52,6 +52,16 @@ san_pablo:
   receta: pegaso
   modo: auto
 
+best_parking:         # Estacionamientos Santa Teresa / Best Parking (bestparking.mx/facturacion.php → portal Pegaso)
+  rfc: [EST880122NG0]   # del ejemplo de su página; el ticket real (Sucursal Universidad, 07/12/2026) no traía RFC legible
+  alias: [santa teresa, estacionamiento santa teresa, estacionamientos santa teresa, best parking, bestparking, estacionam sta teresa]
+  dominio: bestparking.mx
+  receta: pegaso
+  modo: auto
+  variables:
+    url: https://emision-angeles-portal-auto-prod.pegasotecnologia.mx/
+  # Número de recibo con ESPACIO en lugar de «/» (00014700801 0407148). Plazo: 30 días naturales.
+
 parrot:               # Parrot Software: muchos restaurantes; se reconoce por el dominio del portal
   dominio: facturacion.parrot.rest
   receta: parrot
