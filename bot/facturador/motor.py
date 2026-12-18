@@ -1357,6 +1357,8 @@ def _unicos(valores) -> list:
 # Confusiones típicas del OCR entre letra y número (OXXO 18/dic: «50DZO3» se leyó «50DZ03»)
 CONFUSIONES_OCR = {"0": "O", "O": "0", "1": "I", "I": "1", "5": "S", "S": "5", "8": "B", "B": "8",
                    "2": "Z", "Z": "2"}
+# Otras lecturas de letra para un 0 (OXXO 18/dic: «DZ03» era «DZD3»)
+CONFUSIONES_EXTRA = {"0": "DQ"}
 
 
 def variantes_formato(valor, formato: str, maximo: int = 3) -> list[str]:
@@ -1380,7 +1382,17 @@ def variantes_formato(valor, formato: str, maximo: int = 3) -> list[str]:
         alt = "".join(chars)
         if re.fullmatch(formato, alt):
             salida.append((sum(combo), alt))
-    return [alt for _, alt in sorted(salida)[:maximo]]
+    # 0 leído donde va una letra: además de O, puede ser D o Q
+    for i, ch in enumerate(v):
+        for otra in CONFUSIONES_EXTRA.get(ch, ""):
+            alt = v[:i] + otra + v[i + 1:]
+            if re.fullmatch(formato, alt):
+                salida.append((1.5, alt))
+    vistos, final = set(), []
+    for _, alt in sorted(salida):
+        if alt not in vistos:
+            vistos.add(alt); final.append(alt)
+    return final[:maximo]
 
 
 # Letras y números que se parecen a la vista (misma clase: letra por letra, número por número). Sirven cuando

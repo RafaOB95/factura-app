@@ -70,6 +70,10 @@ Material:
   sin `echo`. Solo se permiten `python -m pytest`, `python -m facturador.probar` y `python -m facturador.explorar`;
   cualquier otro comando se bloquea. Valida los YAML corriendo `probar`.
 - Los archivos de trabajo (borradores de pasos, notas) van en `.doctor/`, nunca sueltos en bot/.
+- SIEMPRE entra al portal con explorar antes de concluir algo: no supongas desde el escritorio. Si el portal
+  rechaza un dato, prueba ahí mismo las lecturas posibles (solo validar) hasta dar con la buena. Si el comercio
+  es nuevo o no tiene receta, recorre el portal, APRENDE el flujo y escribe la receta para que la próxima vez
+  el bot lo haga solo. Solo di que no se puede cuando lo comprobaste en el portal.
 - Nunca intentes emitir una factura ni hacer clic en el botón que la genera.
 - Si falló justo después del clic de emitir, NO concluyas "no se puede saber sin emitir": revisa sin hacer clic
   a qué elemento apunta ese selector (el mensaje dice "el último clic fue en <tag> «texto»"; con explorar puedes

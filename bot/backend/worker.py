@@ -1138,6 +1138,27 @@ def atender_pedidos_doctor(conn) -> None:
         print(f"[doctor] llamado para {str(t['id'])[:8]}", flush=True)
 
 
+def revisar_atorados(conn, limite: int = 1) -> None:
+    """Cualquier ticket que terminó atorado (rechazado, manual, error, o esperando en el celular) y que el doctor
+    no ha revisado en las últimas 6 h, se le manda al doctor: entra al portal con Chromium, aprende y corrige.
+    No incluye los que esperan un código o una respuesta del operador (eso ya está en curso)."""
+    if not doctor.disponible():
+        return
+    filas = conn.execute("""select t.id, t.estado, left(coalesce(t.mensaje, ''), 300) mensaje from tickets t
+        where (t.estado in ('rechazado', 'manual', 'error')
+               or (t.estado = 'requiere_usuario' and t.datos ? 'en_celular'))
+          and t.actualizado > now() - interval '7 days'
+          and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id
+                          and (d.estado = 'corriendo' or d.creado > now() - interval '6 hours'))
+          and (select count(*) from doctor_sesiones d where d.ticket_id = t.id) < %s
+          and not exists (select 1 from doctor_sesiones d where d.estado = 'corriendo'
+                          and d.creado > now() - interval '45 minutes')
+        order by t.actualizado limit %s""", (doctor.MAX_POR_TICKET, limite)).fetchall()
+    for t in filas:
+        doctor.llamar(str(t["id"]), f"ticket atorado ({t['estado']}): {t['mensaje']}. Entra al portal y resuélvelo.")
+        print(f"[doctor] barrido: {str(t['id'])[:8]} ({t['estado']})", flush=True)
+
+
 def asegurar_llaves_avisos(conn) -> None:
     """Si faltan las llaves de los avisos, se crean; si no se puede, el motivo queda en app_config
     ('avisos_error') para verlo sin entrar al servidor."""
@@ -1174,6 +1195,10 @@ def latido() -> None:
                          "on conflict (host) do update set visto = now()", (socket.gethostname(),))
             atender_pedidos_doctor(conn)
             asegurar_llaves_avisos(conn)
+            try:   # red de seguridad: ningún ticket atorado se queda sin que el doctor entre
+                revisar_atorados(conn)
+            except Exception as e:
+                print(f"[doctor] barrido: {e}", flush=True)
             try:   # fotos de tickets atorados, para revisarlas desde la base en caso de duda
                 from .almacen import desde_entorno
                 from .revision import copiar_pendientes
