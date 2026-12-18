@@ -1148,6 +1148,7 @@ def revisar_atorados(conn, limite: int = 1) -> None:
         where (t.estado in ('rechazado', 'manual', 'error')
                or (t.estado = 'requiere_usuario' and t.datos ? 'en_celular'))
           and t.actualizado > now() - interval '7 days'
+          and not (t.datos ? 'sin_factura')
           and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id
                           and (d.estado = 'corriendo' or d.creado > now() - interval '6 hours'))
           and (select count(*) from doctor_sesiones d where d.ticket_id = t.id) < %s

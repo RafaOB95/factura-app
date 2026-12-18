@@ -14,6 +14,7 @@ Seguridad:
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -70,6 +71,14 @@ Material:
   sin `echo`. Solo se permiten `python -m pytest`, `python -m facturador.probar` y `python -m facturador.explorar`;
   cualquier otro comando se bloquea. Valida los YAML corriendo `probar`.
 - Los archivos de trabajo (borradores de pasos, notas) van en `.doctor/`, nunca sueltos en bot/.
+- Si COMPROBASTE que el ticket no se puede facturar en línea (no hay portal, el negocio solo factura en sucursal,
+  por correo o WhatsApp, el ticket no tiene datos para facturar, ya venció…), escribe .doctor/cierre.json con
+  {"motivo": "sin_portal|en_sucursal|por_correo|por_whatsapp|vencido|otro", "mensaje": "<texto para el cliente>"}.
+  El mensaje lo lee el CLIENTE: en español sencillo, máximo 2 frases, di qué pasa con ESE negocio y qué puede
+  hacer él (p. ej. «Heladerías Santa Clara no tiene portal de facturación. Puedes pedir tu factura en la sucursal
+  o escribiendo a <correo impreso en el ticket>.»). Usa solo datos impresos en el ticket o de la página oficial.
+  Nada técnico (nada de bot, portal bloqueado, recetas, IA). NO cierres portales que bloquean bots (firewall,
+  «Web Page Blocked», Cloudflare…): esos los manejamos nosotros.
 - SIEMPRE entra al portal con explorar antes de concluir algo: no supongas desde el escritorio. Si el portal
   rechaza un dato, prueba ahí mismo las lecturas posibles (solo validar) hasta dar con la buena. Si el comercio
   es nuevo o no tiene receta, recorre el portal, APRENDE el flujo y escribe la receta para que la próxima vez
@@ -286,6 +295,34 @@ def _leer_correccion(ruta: Path) -> dict:
     return salida
 
 
+MOTIVOS_CIERRE = {"sin_portal", "en_sucursal", "por_correo", "por_whatsapp", "vencido", "otro"}
+PALABRAS_INTERNAS = re.compile(r"\b(bot|doctor|claude|ia|receta|firewall|selector|servidor|chromium|explorar)\b", re.I)
+
+
+def _leer_cierre(ruta: Path) -> dict:
+    """Cierre de un ticket que no se puede facturar en línea, con el mensaje para el cliente."""
+    try:
+        d = json.loads(ruta.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    motivo, mensaje = str(d.get("motivo") or "").strip(), " ".join(str(d.get("mensaje") or "").split())
+    if motivo not in MOTIVOS_CIERRE or not (10 <= len(mensaje) <= 400) or PALABRAS_INTERNAS.search(mensaje):
+        return {}
+    return {"motivo": motivo, "mensaje": mensaje}
+
+
+def _aplicar_cierre(db: str, ticket_id: str, cierre: dict) -> bool:
+    """Solo tickets atorados y nunca los de portales que bloquean bots (esos van por el celular / operador)."""
+    with psycopg.connect(db, autocommit=True) as c:
+        fila = c.execute("""update tickets set estado = 'rechazado', mensaje = %s,
+                              datos = datos || jsonb_build_object('sin_factura', %s::jsonb),
+                              tomado_por = null, tomado_hasta = null
+                            where id = %s and estado in ('manual', 'error', 'rechazado', 'requiere_usuario')
+                              and not (datos ? 'en_celular') returning id""",
+                         (cierre["mensaje"], json.dumps(cierre, ensure_ascii=False), ticket_id)).fetchone()
+    return bool(fila)
+
+
 def _aplicar_correccion(db: str, ticket_id: str, correccion: dict) -> None:
     correccion = dict(correccion)
     cands = correccion.pop("candidatos", None) or {}
@@ -393,11 +430,15 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
         except OSError:
             pass
         correccion = _leer_correccion(bot / ".doctor" / "correccion.json")
+        cierre = {} if correccion else _leer_cierre(bot / ".doctor" / "cierre.json")
         shutil.rmtree(bot / ".doctor", ignore_errors=True)
         if correccion:
             _aplicar_correccion(db, ticket_id, correccion)
             resumen += f"\n\n(Corregí los datos del ticket con la foto: {json.dumps(correccion, ensure_ascii=False)} y lo reintenté.)"
             estado = "dato_corregido"
+        elif cierre and _aplicar_cierre(db, ticket_id, cierre):
+            resumen += f"\n\n(Cerré el ticket sin factura en línea ({cierre['motivo']}). Mensaje al cliente: {cierre['mensaje']})"
+            estado = "sin_factura"
 
         cambios = _git(repo, "status", "--porcelain")
         if cambios:
