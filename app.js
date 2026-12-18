@@ -255,6 +255,7 @@ const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave ===
 function itemTicket(t) {
   const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" }
     : t.pregunta ? { t: "Te preguntamos algo", c: "p-warn p-run" }
+    : enCelular(t) ? { t: "Factúralo tú", c: "p-warn" }
     : t.falta_codigo && t.estado === "requiere_usuario" ? { t: "Falta el código", c: "p-warn" } : ESTADOS[t.estado];
   return `<li><button class="item" data-abrir="${t.id}">
     <span class="com">${esc(nombreComercio(t))}</span>
@@ -551,7 +552,7 @@ async function pintarHoja() {
   const mismoTicket = firmaHoja.startsWith(JSON.stringify([t.id]).slice(0, -1));
   const escrito = mismoTicket ? guardarEscrito() : null;
   firmaHoja = firma;
-  const e = ESTADOS[t.estado], d = t.datos || {};
+  const e = enCelular(t) ? { t: "Factúralo tú", c: "p-warn" } : ESTADOS[t.estado], d = t.datos || {};
   const fs = facturas.filter(f => f.ticket_id === t.id);
   const fila = (k, v) => v == null || v === "" ? "" : `<dt>${k}</dt><dd>${esc(v)}</dd>`;
   let accion = "";
@@ -575,6 +576,7 @@ async function pintarHoja() {
   else if (t.datos?.duplicado_de) accion = `<div class="caja aviso"><p><b>${esc(t.mensaje || "Este ticket ya está facturado.")}</b></p>
       <div class="dos"><button class="btn prim" data-abrir="${esc(t.datos.duplicado_de)}">Ver la factura</button>
       <button class="btn" data-borrar>Borrar este</button></div></div>`;
+  else if (enCelular(t)) accion = cajaCelular(t);
   else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
   else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
@@ -601,7 +603,8 @@ async function pintarHoja() {
         </div>
         ${accion}
         <div class="papel"><dl>
-          ${Object.entries(d).filter(([k]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota", "faltan", "lector", "portal", "texto", "candidatos", "numeros", "lectura_conflictos", "lectura_faltan"].includes(k)).map(([k, v]) =>
+          ${Object.entries(d).filter(([k, v]) => !["comercio", "total", "rfc_emisor", "capturado_por", "nota", "faltan", "lector", "portal", "texto", "candidatos", "numeros", "lectura_conflictos", "lectura_faltan",
+              ...OCULTOS].includes(k) && (v == null || typeof v !== "object")).map(([k, v]) =>
               k === "forma_pago_sat" ? fila("pago", (FORMAS_PAGO.find(f => f[0] === v) || [, v])[1])
               : fila(ETIQUETAS[k] || k.replace(/_/g, " "), v)).join("")}
           ${fila("uso", t.uso_cfdi)}${fila("nota", d.nota)}
@@ -632,6 +635,172 @@ async function reducir(file, area = 6e6, calidad = 0.85) {
   const cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
   cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
   return await new Promise(r => cv.toBlob(r, "image/jpeg", calidad));
+}
+
+/* ------------------------------------------------------------------ facturar desde el celular del cliente */
+// Portales con firewall anti-bots (Autopista Chamapa, La Comer, Farmacias Guadalajara…) rechazan al servidor pero
+// abren normal en el navegador de una persona. El bot deja el ticket en datos.en_celular: la app abre el portal en un
+// navegador DENTRO de la app (plugin InAppBrowser), lo llena con el guion y el cliente toca «Facturar».
+const OCULTOS = ["en_celular", "escaner", "intentos_ia", "revision_pedida", "doctor_sesion", "nota_portal",
+                 "facturado_en", "facturado_como", "facturado_por", "foto_nitidez", "respuestas", "adjuntos"];
+const enCelular = t => !!t.datos?.en_celular && ["requiere_usuario", "manual", "error"].includes(t.estado);
+
+function cajaCelular(t) {
+  const ec = t.datos.en_celular, auto = !!ec.guion && esNativa() && !!window.cordova?.InAppBrowser;
+  const filas = (ec.copiar || []).map(([k, v]) =>
+    `<dt>${esc(k)}</dt><dd><button class="btn chico" data-copiar="${esc(v)}">${esc(v)}</button></dd>`).join("");
+  return `<div class="caja aviso"><p><b>Este portal solo deja facturar desde tu celular.</b></p>
+    <p class="mini">${auto ? "Lo abrimos aquí y llenamos todo por ti. Tú revisas y tocas «Facturar»."
+                           : "Ábrelo y captura estos datos (toca uno para copiarlo)."}</p>
+    <button class="btn prim full" data-celular>${auto ? "Facturar desde mi celular" : "Abrir el portal"}</button>
+    ${auto ? `<details><summary class="mini">Ver los datos</summary><dl>${filas}</dl></details>` : `<dl>${filas}</dl>`}
+    <button class="btn full" data-ya-facture>Ya la facturé</button></div>`;
+}
+
+async function marcarFacturadoCelular(t, como) {
+  const r = await sb.rpc("facturado_en_celular", { p_id: t.id, p_como: como });
+  if (r.error || r.data !== "facturado") return toast(r.error ? "No se pudo marcar: " + r.error.message : "Este ticket ya no se puede marcar.");
+  t.estado = "facturado"; pintar(); pintarHoja();
+  toast("¡Listo! Factura generada. El PDF y el XML te llegan al correo.");
+}
+
+function facturarEnCelular(t) {
+  const ec = t.datos.en_celular, G = ec.guion, IAB = window.cordova?.InAppBrowser;
+  if (!esNativa() || !IAB) { window.open(ec.portal, "_blank", "noopener"); return; }
+  const ref = IAB.open(ec.portal, "_blank",
+    "location=yes,hidenavigationbuttons=no,closebuttoncaption=Cerrar,toolbarposition=top,clearcache=no");
+  let desde = 0, listo = false;
+  const inyectar = () => G && ref.executeScript({ code: `(${llenadorPortal.toString()})(${JSON.stringify(G)}, ${desde});` });
+  ref.addEventListener("loadstop", inyectar);
+  const reloj = setInterval(() => {
+    if (!G || listo) return;
+    ref.executeScript({ code: "JSON.stringify(window.__fx || null)" }, async r => {
+      let fx = null; try { fx = JSON.parse(r?.[0] || "null"); } catch {}
+      if (!fx) return;
+      desde = fx.i;
+      if (fx.estado === "facturado" && !listo) {
+        listo = true; clearInterval(reloj);
+        await marcarFacturadoCelular(t, "auto");
+        setTimeout(() => ref.close(), 2500);
+      }
+    });
+  }, 1000);
+  ref.addEventListener("exit", () => {
+    clearInterval(reloj);
+    if (!listo) toast("Si el portal dijo «Factura generada», toca «Ya la facturé».");
+  });
+}
+
+/* Se inyecta EN EL PORTAL (navegador dentro de la app): debe ser autocontenida, se pasa como texto.
+   Ejecuta el guion paso a paso, se detiene en el botón final (lo resalta) y vigila el mensaje de éxito.
+   Estado en window.__fx = { i, estado: trabajando | listo_para_facturar | facturado | error_portal | atorado, msg }. */
+function llenadorPortal(G, desde) {
+  if (window.__fx && window.__fx.corriendo) return;
+  const fx = window.__fx = { i: desde || 0, estado: "trabajando", msg: "", corriendo: true };
+  const pausa = ms => new Promise(r => setTimeout(r, ms));
+  const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                          return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+  const texto = () => norm(document.body ? document.body.innerText : "");
+  const cuenta = (t, w) => t.split(norm(w)).length - 1;
+  const base = texto();
+  const errorNuevo = () => { const t = texto(); return (G.errores || []).find(w => cuenta(t, w) > cuenta(base, w)); };
+  const etiqueta = el => norm(el.innerText || el.value || el.getAttribute("aria-label") || "");
+  function boton(txt, dentro, ultimo) {
+    const raices = dentro ? [...document.querySelectorAll(dentro)].filter(visible) : [document];
+    let c = [];
+    raices.forEach(r => c.push(...r.querySelectorAll("button, a, [role=button], input[type=submit], input[type=button]")));
+    c = c.filter(el => visible(el) && !el.disabled);
+    const t = norm(txt);
+    let hit = c.filter(el => etiqueta(el) === t);
+    if (!hit.length) hit = c.filter(el => (" " + etiqueta(el) + " ").includes(" " + t + " ") || etiqueta(el).includes(t));
+    if (!hit.length && txt === "×") hit = c.filter(el => /close|cerrar/i.test(el.getAttribute("aria-label") || "") || el.classList.contains("close"));
+    return hit.length ? hit[ultimo ? hit.length - 1 : 0] : null;
+  }
+  function descriptor(el) {
+    const p = [el.getAttribute("aria-label"), el.placeholder, el.name, el.id, el.getAttribute("formcontrolname")];
+    if (el.labels) for (const l of el.labels) p.push(l.innerText);
+    (el.getAttribute("aria-labelledby") || "").split(" ").forEach(id => { const x = id && document.getElementById(id); if (x) p.push(x.innerText); });
+    const ff = el.closest("mat-form-field, .mat-form-field, .mat-mdc-form-field, .form-group, .form-floating, .input-group");
+    if (ff) { const l = ff.querySelector("label, mat-label"); if (l) p.push(l.innerText); }
+    return norm(p.filter(Boolean).join(" | "));
+  }
+  function campo(nombre, tipo, indice) {
+    const sel = tipo === "select" ? "select" : "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), textarea";
+    const els = [...document.querySelectorAll(sel)].filter(visible);
+    const t = norm(nombre);
+    const hit = els.find(el => descriptor(el).split(" | ").some(d => d === t || d.replace(/\s*\*$/, "") === t))
+             || els.find(el => descriptor(el).includes(t));
+    return hit || (indice != null ? els[indice] || null : null);
+  }
+  function poner(el, v) {
+    el.focus();
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+    ["input", "change", "blur"].forEach(e => el.dispatchEvent(new Event(e, { bubbles: true })));
+    return norm(el.value) !== "";
+  }
+  function elegir(el, v) {
+    const t = norm(v), ops = [...el.options].filter(o => o.value !== "" && o.value !== "null");
+    const o = ops.find(o => norm(o.text) === t || o.value === v) || ops.find(o => norm(o.text).startsWith(t))
+           || ops.find(o => norm(o.text).includes(t));
+    if (!o) return false;
+    el.value = o.value;
+    ["input", "change"].forEach(e => el.dispatchEvent(new Event(e, { bubbles: true })));
+    return true;
+  }
+  function aviso(msg) {
+    let a = document.getElementById("__fxAviso");
+    if (!a) { a = document.createElement("div"); a.id = "__fxAviso";
+      a.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:2147483647;background:#1f2937;color:#fff;" +
+        "padding:12px 14px;border-radius:12px;font:600 15px/1.35 -apple-system,system-ui,sans-serif;box-shadow:0 6px 24px #0006";
+      document.body.appendChild(a); }
+    a.textContent = msg;
+  }
+  async function paso(p) {
+    if (p.accion === "clic") { const b = boton(p.texto, p.dentro, p.ultimo); if (!b) return false; b.scrollIntoView({ block: "center" }); b.click(); return true; }
+    if (p.accion === "llenar") { const el = campo(p.campo, "input", p.indice); return !!el && poner(el, p.valor); }
+    if (p.accion === "seleccionar") { const el = campo(p.campo, "select", p.indice); return !!el && elegir(el, p.valor); }
+    if (p.accion === "esperar") return p.campo ? !!campo(p.campo, "input") : texto().includes(norm(p.texto));
+    if (p.accion === "alto") {
+      const b = boton(p.texto, p.dentro, p.ultimo); if (!b) return false;
+      b.scrollIntoView({ block: "center" });
+      b.style.outline = "4px solid #f59e0b"; b.style.outlineOffset = "3px"; b.style.boxShadow = "0 0 0 10px #f59e0b55";
+      aviso("Ya llenamos todo. Revisa los datos y toca «" + p.texto + "».");
+      return true;
+    }
+    return true;
+  }
+  function vigilar() {
+    const v = setInterval(() => {
+      const t = texto();
+      if ((G.exito || []).some(w => t.includes(norm(w)))) { fx.estado = "facturado"; aviso("¡Factura generada! Ya la marcamos en tu app."); clearInterval(v); }
+      const e = errorNuevo(); if (e && fx.estado !== "facturado") { fx.estado = "error_portal"; fx.msg = e; }
+    }, 800);
+  }
+  (async () => {
+    try {
+      aviso("Llenando el portal por ti… no toques nada todavía.");
+      for (; fx.i < G.pasos.length; fx.i++) {
+        const p = G.pasos[fx.i], hasta = Date.now() + (p.espera || 15) * 1000;
+        let hecho = false;
+        let e = null;
+        while (!hecho && Date.now() < hasta) {
+          hecho = await paso(p);
+          if (!hecho) { e = errorNuevo(); if (e) break; await pausa(400); }
+        }
+        if (e) { fx.estado = "error_portal"; fx.msg = e; aviso("El portal dice: «" + e + "». Revisa los datos."); vigilar(); return; }
+        if (!hecho && !p.opcional) { fx.estado = "atorado"; fx.msg = "no encontramos «" + (p.campo || p.texto) + "»";
+          aviso("No pudimos llenar «" + (p.campo || p.texto) + "». Complétalo tú y toca «Facturar»."); vigilar(); return; }
+        if (p.accion === "alto") { fx.estado = "listo_para_facturar"; vigilar(); return; }
+        await pausa(p.accion === "clic" ? 1000 : 300);
+        e = errorNuevo();
+        if (e) { fx.estado = "error_portal"; fx.msg = e; aviso("El portal dice: «" + e + "». Revisa los datos."); vigilar(); return; }
+      }
+      fx.estado = "listo_para_facturar"; vigilar();
+    } catch (e) { fx.estado = "atorado"; fx.msg = String(e).slice(0, 200); vigilar(); }
+    finally { fx.corriendo = false; }
+  })();
 }
 
 /* ------------------------------------------------------------------ app nativa (movil/: Capacitor) */
@@ -980,6 +1149,16 @@ document.addEventListener("click", async ev => {
     const c = $("hCap").value.trim(); if (!c) return toast("Escribe el código que ves en la imagen.");
     const r = await sb.rpc("responder_captcha", { p_id: t.id, p_codigo: c });
     return toast(r.data ? "Código enviado; seguimos en el portal." : "El código ya expiró; te pediremos otro.");
+  }
+  if ("celular" in el.dataset && t) return facturarEnCelular(t);
+  if ("yaFacture" in el.dataset && t) {
+    if (!confirm("¿El portal ya te dijo que la factura se generó?")) return;
+    return marcarFacturadoCelular(t, "manual");
+  }
+  if ("copiar" in el.dataset) {
+    try { await navigator.clipboard.writeText(el.dataset.copiar); toast("Copiado: " + el.dataset.copiar); }
+    catch { toast(el.dataset.copiar); }
+    return;
   }
   if ("resolver" in el.dataset && t) {
     el.disabled = true;

@@ -2,7 +2,7 @@
   "name": "factura-movil",
   "private": true,
   "version": "0.1.0",
-  "description": "App nativa (iPhone y Android) de Factura: la misma app web con el esc\u00e1ner de documentos del sistema",
+  "description": "App nativa (iPhone y Android) de Factura: la misma app web con el escáner de documentos del sistema",
   "scripts": {
     "preparar": "node preparar.mjs",
     "sync": "node preparar.mjs && cap sync",
@@ -13,8 +13,9 @@
     "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
     "@capacitor/ios": "^9.2.0",
+    "@capacitor/push-notifications": "^9.0.0",
     "@capgo/capacitor-document-scanner": "^9.0.1",
-    "@capacitor/push-notifications": "^9.0.0"
+    "cordova-plugin-inappbrowser": "^6.0.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.2.0"

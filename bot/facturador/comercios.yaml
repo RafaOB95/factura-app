@@ -62,6 +62,16 @@ best_parking:         # Estacionamientos Santa Teresa / Best Parking (bestparkin
     url: https://emision-angeles-portal-auto-prod.pegasotecnologia.mx/
   # Número de recibo con ESPACIO en lugar de «/» (00014700801 0407148). Plazo: 30 días naturales.
 
+autopista_chamapa:    # Autopista La Venta – Chamapa (Grupo IDEAL). Firewall anti-bots (FortiWeb): bloquea SIEMPRE al
+  # servidor ("Web Page Blocked", Attack ID 20000051), 5 de 5 el 17/dic/2026. Se factura desde el celular del cliente
+  # con el guion facturador/celular/chamapa.yaml. modo celular = no se intenta en el servidor.
+  nombre: Autopista La Venta - Chamapa
+  alias: [autopista la venta, la venta - chamapa, la venta chamapa, chamapa la venta, chamapa - la venta, autopista chamapa]
+  dominio: facturacioncha-vta.com.mx
+  receta: chamapa
+  modo: celular
+  variables: {url: https://www.facturacioncha-vta.com.mx/}
+
 parrot:               # Parrot Software: muchos restaurantes; se reconoce por el dominio del portal
   dominio: facturacion.parrot.rest
   receta: parrot

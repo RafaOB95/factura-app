@@ -97,6 +97,49 @@ def terminar_simulado(conn, t: dict, worker: str, perfil: dict, emitiendo: bool)
     return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
 
 
+MENSAJE_CELULAR = ("Este portal solo deja facturar desde tu celular. Toca «Facturar desde mi celular»: "
+                   "llenamos todo y tú solo confirmas.")
+
+
+def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, firewall: str | None = None,
+                    portal: str | None = None) -> str:
+    """El portal bloquea bots (firewall de ellos): no se intenta saltar. El ticket pasa al cliente, que lo factura
+    desde la app con el portal abierto en su celular (facturador/celular.py). Si hay guion, la app llena todo sola."""
+    from facturador import celular
+    d = t.get("datos") or {}
+    receta = (c or {}).get("receta")
+    g, falta = None, None
+    if celular.existe(receta):
+        try:
+            g = celular.guion(receta, d, perfil)
+        except motor.RecetaIncompleta as e:
+            falta = str(e)
+    url = (g or {}).get("portal") or portal or d.get("portal") or ((c or {}).get("variables") or {}).get("url")
+    en_celular = {"portal": url, "guion": g, "copiar": celular.datos_para_copiar(d, perfil),
+                  "firewall": firewall, "falta": falta}
+    conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                 (json.dumps({"en_celular": en_celular}, ensure_ascii=False, default=str), t["id"]))
+    t = {**t, "datos": {**d, "en_celular": en_celular}}
+    nombre = d.get("comercio") or (c or {}).get("nombre") or "Tu ticket"
+    avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre}: factúralo desde tu celular",
+                          "Llenamos todo; tú solo tocas «Facturar».", t["id"])
+    return terminar(conn, t, worker, "requiere_usuario", MENSAJE_CELULAR)
+
+
+def bloqueo_de_firewall(t: dict, c: dict | None) -> tuple[str | None, str | None]:
+    """¿El portal rechaza al servidor con un firewall anti-bots? (firewall, url). Se prueba 2 veces con sesión nueva:
+    un bloqueo intermitente (Farmacias del Ahorro, 1 de 5) no cuenta."""
+    from facturador import celular
+    url = (t.get("datos") or {}).get("portal") or (((c or {}).get("variables") or {}).get("url"))
+    if not url or not str(url).startswith("http"):
+        return None, None
+    try:
+        return celular.sonda(url), url
+    except Exception as e:
+        print(f"[celular] la sonda falló: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        return None, url
+
+
 def rutear(conn, t: dict) -> dict | None:
     if t.get("comercio_clave"):
         return conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
@@ -472,6 +515,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         p = {**(perfil.get("datos_extra") or {}),
              **{k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}}
         p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
+        if c and c.get("modo") == "celular":
+            # Portal con firewall anti-bots comprobado: se factura desde el celular del cliente
+            return pasar_a_celular(conn, t, worker, c, p)
         aprendida = (c or {}).get("receta_json")
         pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
         preguntar = preguntar_factory(conn, almacen, t)
@@ -599,6 +645,17 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 if origen in ("agente", "reparacion") and res.fase != "emitir" and not es_ticket:
                     registrar_intento_ia(conn, t, res)
                     comercio = (c or {}).get("nombre") or t["datos"].get("comercio") or "comercio nuevo"
+                    # ¿Es un firewall anti-bots del portal? Entonces no es algo que arregle el doctor: lo factura el
+                    # cliente desde su celular, y el comercio queda marcado para no volver a intentarlo en el servidor
+                    firewall, url = bloqueo_de_firewall(t, c)
+                    if firewall:
+                        if (c or {}).get("clave"):
+                            conn.execute("update comercios set modo = 'celular' where clave = %s", (c["clave"],))
+                        conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
+                                     ((c or {}).get("clave"), t["id"],
+                                      f"{comercio}: el portal {url} bloquea bots ({firewall}); se pasó al celular "
+                                      "del cliente. Falta escribir su guion en facturador/celular/ para que se llene solo."))
+                        return pasar_a_celular(conn, t, worker, c, p, firewall, url)
                     conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
                                  ((c or {}).get("clave"), t["id"], f"el agente no pudo en {comercio}: {res.mensaje}"))
                     llamar_doctor(t, f"el agente no pudo facturar en {comercio}: {res.mensaje}")
