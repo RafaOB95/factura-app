@@ -57,7 +57,10 @@ Material:
   dato («ID de venta inválido», «no existe», «no coincide») compara con la foto: el OCR confunde O/0, I/1, S/5, Z/2,
   B/8. Si el dato está mal leído, NO cambies código: escribe .doctor/correccion.json con
   {"datos": {"campo": "valor correcto"}} (los mismos nombres de campo de caso.json) y yo corrijo el ticket y lo
-  reintento. Si con la foto no se puede saber, dilo.
+  reintento. Si un carácter es dudoso (o el portal ya rechazó tu corrección), haz ZOOM a esa zona de la foto
+  y agrega también "candidatos": {"campo": ["lectura 2", "lectura 3", …]} (hasta 8, de más a menos probable,
+  pensando en letras que se parecen: O/Q/D/C/G, M/N/H, 0/8/6…). El bot las valida en el portal (es de solo
+  lectura) hasta que una entre. No te rindas sin proponer candidatos.
 - Para probar una receta completa SIN EMITIR: `python -m facturador.probar .doctor/caso.json --receta <nombre>`.
 - Si el portal pide código de seguridad, usa la acción `captcha_usuario` en los pasos: el dueño lo escribe desde
   su celular. El puente para pedírselo SIEMPRE está activo en tus sesiones (variable DOCTOR_PUENTE). Si el paso
@@ -267,16 +270,30 @@ def _leer_correccion(ruta: Path) -> dict:
         d = json.loads(ruta.read_text(encoding="utf-8")).get("datos") or {}
     except Exception:
         return {}
-    return {k: v for k, v in d.items() if k in CORREGIBLES and isinstance(v, (str, int, float)) and str(v).strip()}
+    salida = {k: v for k, v in d.items() if k in CORREGIBLES and isinstance(v, (str, int, float)) and str(v).strip()}
+    try:   # lecturas alternativas de un carácter dudoso, en orden de probabilidad; el bot las valida en el portal
+        cands = json.loads(ruta.read_text(encoding="utf-8")).get("candidatos") or {}
+    except Exception:
+        cands = {}
+    cands = {k: [str(x).strip() for x in v if str(x).strip()][:8] for k, v in cands.items()
+             if k in CORREGIBLES and k not in ("folio", "total") and isinstance(v, list)}
+    if cands := {k: v for k, v in cands.items() if v}:
+        salida["candidatos"] = cands
+    return salida
 
 
 def _aplicar_correccion(db: str, ticket_id: str, correccion: dict) -> None:
+    correccion = dict(correccion)
+    cands = correccion.pop("candidatos", None) or {}
     with psycopg.connect(db, autocommit=True) as c:
-        c.execute("""update tickets set datos = datos || %s::jsonb, estado = 'en_cola', intentos = 0,
+        c.execute("""update tickets set datos = datos || %s::jsonb
+                       || jsonb_build_object('candidatos', coalesce(datos->'candidatos', '{}'::jsonb) || %s::jsonb),
+                     estado = 'en_cola', intentos = 0,
                      proximo_intento = now(), tomado_por = null, tomado_hasta = null,
                      mensaje = 'estamos generando tu factura; te avisamos en cuanto esté lista'
                      where id = %s and estado in ('manual', 'error', 'rechazado', 'requiere_usuario')""",
-                  (json.dumps({**correccion, "corregido_por_doctor": True}, ensure_ascii=False), ticket_id))
+                  (json.dumps({**correccion, "corregido_por_doctor": True}, ensure_ascii=False),
+                   json.dumps(cands, ensure_ascii=False), ticket_id))
 
 
 def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:

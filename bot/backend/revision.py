@@ -1,32 +1,40 @@
-"""Cuando un ticket falla, arranca la tarea de Claude "Revisar ticket fallido de Factura" (disparador por API).
+"""Copia de las fotos de tickets atorados en la tabla fotos_revision (base64, reducidas) para poder verlas
+desde la base cuando hay duda con un dato. Solo el servidor la toca; se borra a los 30 días o al facturar."""
+import base64
+import io
 
-Se activa con REVISION_URL y REVISION_TOKEN en /etc/factura.env (bot/servidor/activar-revision.sh). Sin ellos no
-hace nada. Una sola vez por ticket (datos.revision_pedida), para no gastar ejecuciones de más.
-"""
-from __future__ import annotations
-
-import os
-
-import httpx
-
-FALLAS = {"manual", "error", "rechazado"}
+ATORADOS = ("rechazado", "manual", "error", "requiere_usuario")
 
 
-def pedir(conn, t: dict, estado: str, mensaje: str | None) -> bool:
-    url, token = os.environ.get("REVISION_URL"), os.environ.get("REVISION_TOKEN")
-    datos = t.get("datos") or {}
-    if not url or not token or estado not in FALLAS or datos.get("revision_pedida") or datos.get("duplicado_de"):
-        return False
-    texto = (f"Ticket fallido: {t['id']}\nComercio: {datos.get('comercio') or t.get('comercio_clave') or '?'}\n"
-             f"Estado: {estado}\nMensaje: {(mensaje or '')[:500]}")
+def reducir(contenido: bytes, lado: int = 1800) -> tuple[bytes, str]:
     try:
-        r = httpx.post(url, timeout=20, json={"text": texto}, headers={
-            "Authorization": f"Bearer {token}", "anthropic-version": "2023-06-01",
-            "anthropic-beta": "experimental-cc-routine-2026-04-01", "Content-Type": "application/json"})
-        ok = r.status_code < 300
+        from PIL import Image
+        im = Image.open(io.BytesIO(contenido))
+        im = im.convert("RGB")
+        im.thumbnail((lado, lado))
+        sal = io.BytesIO()
+        im.save(sal, "JPEG", quality=85)
+        return sal.getvalue(), "image/jpeg"
     except Exception:
-        ok = False
-    if ok:
-        conn.execute("update tickets set datos = datos || jsonb_build_object('revision_pedida', now()::text) "
-                     "where id = %s", (t["id"],))
-    return ok
+        return contenido, "application/pdf" if contenido[:4] == b"%PDF" else "image/jpeg"
+
+
+def copiar_pendientes(conn, almacen, limite: int = 3) -> int:
+    conn.execute("""delete from fotos_revision f using tickets t where t.id = f.ticket_id
+                    and (f.creado < now() - interval '30 days' or t.estado = 'facturado')""")
+    filas = conn.execute("""select id, foto_path, datos from tickets t
+                            where estado = any(%s) and foto_path is not null
+                              and actualizado > now() - interval '30 days'
+                              and not exists (select 1 from fotos_revision f where f.ticket_id = t.id)
+                            order by actualizado desc limit %s""", (list(ATORADOS), limite)).fetchall()
+    for t in filas:
+        rutas = [t["foto_path"]] + list(((t["datos"] or {}).get("fotos_extra")) or [])
+        for n, ruta in enumerate([r for r in rutas if r], 1):
+            try:
+                contenido, tipo = reducir(almacen.bajar(ruta))
+            except Exception as e:
+                print(f"[revision] {str(t['id'])[:8]}: {e}", flush=True)
+                continue
+            conn.execute("""insert into fotos_revision (ticket_id, n, tipo, b64) values (%s, %s, %s, %s)
+                            on conflict do nothing""", (t["id"], n, tipo, base64.b64encode(contenido).decode()))
+    return len(filas)

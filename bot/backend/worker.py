@@ -1174,6 +1174,12 @@ def latido() -> None:
                          "on conflict (host) do update set visto = now()", (socket.gethostname(),))
             atender_pedidos_doctor(conn)
             asegurar_llaves_avisos(conn)
+            try:   # fotos de tickets atorados, para revisarlas desde la base en caso de duda
+                from .almacen import desde_entorno
+                from .revision import copiar_pendientes
+                copiar_pendientes(conn, desde_entorno())
+            except Exception as e:
+                print(f"[revision] {e}", flush=True)
     except Exception as e:
         print(f"[latido] {e}", flush=True)
 

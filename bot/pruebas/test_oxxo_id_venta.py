@@ -1,6 +1,7 @@
 """OXXO (18/dic): el OCR leyó el ID de venta «10MEX50DZ03» y el ticket decía «10MEX50DZO3» (la tienda
 lleva letras). OXXO respondió «El campo ID de Venta es inválido». El motor prueba la lectura 0/O que sí
 tiene la forma del ID; validar el ticket es de solo lectura (antes del punto de no retorno)."""
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,3 +103,26 @@ def test_id_invalido_es_rechazo_del_portal(tmp_path):
     from backend.worker import NO_EXISTE
     assert re.search(RECETA["rechazo_candidato"], msg, re.I)
     assert NO_EXISTE.search(msg)
+
+
+def test_parecidos_cuando_ya_tiene_forma():
+    alts = motor.parecidos_formato("10MEX50DZO3", FORMATO)
+    assert alts and all(re.fullmatch(FORMATO, a) for a in alts)
+    assert "10MEX50DZQ3" in alts or "10MEX50DZD3" in alts
+    assert motor.parecidos_formato("10MEX50DZ03", FORMATO) == []   # no cumple forma: eso lo cubre variantes_formato
+
+
+def test_candidatos_del_doctor_se_prueban_primero(monkeypatch):
+    usados = []
+
+    def falso(receta, ticket, perfil, **kw):
+        usados.append(ticket["id_venta"])
+        if ticket["id_venta"] == "10MEX50DZQ3":
+            return motor.Resultado(estado="simulado", receta="oxxo")
+        return motor.Resultado(estado="rechazado", receta="oxxo", mensaje="El campo ID de Venta es inválido")
+    monkeypatch.setattr(motor, "facturar", falso)
+    receta = {"rechazo_candidato": "ID de Venta es inv", "formato_campos": {"id_venta": FORMATO}}
+    t = {"id_venta": "10MEX50DZO3", "candidatos": {"id_venta": ["10MEX50DZD3", "10MEX50DZQ3"]}}
+    r = motor.facturar_probando(receta, t, {})
+    assert r.estado == "simulado" and usados[:3] == ["10MEX50DZO3", "10MEX50DZD3", "10MEX50DZQ3"]
+    assert r.datos["campos_usados"] == {"id_venta": "10MEX50DZQ3"}
