@@ -46,8 +46,12 @@ pasos:
       espera: 5
   - esperar: 2
   - clic: "#botonBoleto"
-  - esperar_texto: ["Tu boleto se registro correctamente", "no existe", "no encontrado", "inválido"]
-  - error_si_texto: ["[^.]*no (existe|encontrado)[^.]*", "[^.]*inv[áa]lido[^.]*"]
+  # Verificado 18/dic en el portal (ValidaBoletosServlet / initRegistra.js): el aviso sale solo 2 s y responde por
+  # "validacion": 0 = «Tu boleto se registro correctamente», 1 = «Este boleto ya fue agregado», 2 = «Este boleto ya fue
+  # facturado», otro = «La información del boleto es incorrecta». Antes solo se esperaba el caso 0 y los demás
+  # terminaban en un tiempo agotado sin explicación.
+  - esperar_texto: ["Tu boleto se registro correctamente", "ya fue agregado", "ya fue facturado", "es incorrecta", "no existe", "no encontrado", "inválido"]
+  - error_si_texto: ["[^.]*ya fue (agregado|facturado)[^.]*", "[^.]*informaci[óo]n del boleto es incorrecta[^.]*", "[^.]*no (existe|encontrado)[^.]*", "[^.]*inv[áa]lido[^.]*"]
   - verificar_total: true
 emitir:
   - clic: "#factura"
