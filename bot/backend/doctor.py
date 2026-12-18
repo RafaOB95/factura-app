@@ -49,6 +49,15 @@ Material:
   `--pasos .doctor/p.yaml` (lista de acciones de receta) corre SOLO los pasos nuevos desde donde se quedó y te
   muestra la página. No repitas la pantalla 1 en cada llamada: el portal puede bloquear el ticket por "sesión
   diferente" y cada vuelta cuesta otro código al dueño. `--reiniciar` empieza de cero (úsalo solo si hace falta).
+- Si el ticket NO trae la dirección del portal (o la que hay no abre), BÚSCALA en internet con WebSearch/WebFetch:
+  usa el nombre comercial, la razón social, el RFC del emisor y cualquier código impreso (p. ej. «Efactura:»,
+  «NRU», «ID tránsito»). Luego ábrela con explorar y agrega el comercio a comercios.yaml (alias, dominio y
+  `variables: {url: …}`). No te rindas por no encontrar la dirección sin haber buscado.
+- La FOTO del ticket está en .doctor/ticket_1.jpg (y _2, _3… si es largo): ábrela con Read. Si el portal rechaza un
+  dato («ID de venta inválido», «no existe», «no coincide») compara con la foto: el OCR confunde O/0, I/1, S/5, Z/2,
+  B/8. Si el dato está mal leído, NO cambies código: escribe .doctor/correccion.json con
+  {"datos": {"campo": "valor correcto"}} (los mismos nombres de campo de caso.json) y yo corrijo el ticket y lo
+  reintento. Si con la foto no se puede saber, dilo.
 - Para probar una receta completa SIN EMITIR: `python -m facturador.probar .doctor/caso.json --receta <nombre>`.
 - Si el portal pide código de seguridad, usa la acción `captcha_usuario` en los pasos: el dueño lo escribe desde
   su celular. El puente para pedírselo SIEMPRE está activo en tus sesiones (variable DOCTOR_PUENTE). Si el paso
@@ -235,6 +244,41 @@ def _crear_pr(rama: str, titulo: str, cuerpo: str) -> str | None:
     return r.json().get("html_url") if r.status_code < 300 else None
 
 
+def _guardar_fotos(t: dict, destino: Path) -> None:
+    """La foto del ticket (y sus partes) para que el doctor la VEA y compare con lo que leyó el OCR."""
+    try:
+        from .almacen import desde_entorno
+        almacen = desde_entorno()
+        rutas = [t.get("foto_path")] + list(((t.get("datos") or {}).get("fotos_extra")) or [])
+        for i, ruta in enumerate([r for r in rutas if r], 1):
+            ext = "pdf" if str(ruta).lower().endswith(".pdf") else "jpg"
+            (destino / f"ticket_{i}.{ext}").write_bytes(almacen.bajar(ruta))
+    except Exception as e:
+        print(f"[doctor] no se pudo bajar la foto: {e}", flush=True)
+
+
+# Campos que el doctor puede corregir en el ticket (datos leídos del papel). Nada del perfil ni de control.
+CORREGIBLES = {"folio", "id_venta", "sucursal_codigo", "tc", "tr", "folio_largo", "codigo_facturacion", "fecha",
+               "hora", "total", "rfc_emisor", "id_transito", "carril", "entronque", "portal", "comercio", "efactura"}
+
+
+def _leer_correccion(ruta: Path) -> dict:
+    try:
+        d = json.loads(ruta.read_text(encoding="utf-8")).get("datos") or {}
+    except Exception:
+        return {}
+    return {k: v for k, v in d.items() if k in CORREGIBLES and isinstance(v, (str, int, float)) and str(v).strip()}
+
+
+def _aplicar_correccion(db: str, ticket_id: str, correccion: dict) -> None:
+    with psycopg.connect(db, autocommit=True) as c:
+        c.execute("""update tickets set datos = datos || %s::jsonb, estado = 'en_cola', intentos = 0,
+                     proximo_intento = now(), tomado_por = null, tomado_hasta = null,
+                     mensaje = 'estamos generando tu factura; te avisamos en cuanto esté lista'
+                     where id = %s and estado in ('manual', 'error', 'rechazado', 'requiere_usuario')""",
+                  (json.dumps({**correccion, "corregido_por_doctor": True}, ensure_ascii=False), ticket_id))
+
+
 def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
     db = os.environ["DATABASE_URL"]
     with psycopg.connect(db, autocommit=True, row_factory=dict_row) as conn:
@@ -286,6 +330,7 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
         (bot / ".doctor").mkdir(exist_ok=True)
         (bot / ".doctor" / "caso.json").write_text(json.dumps(caso, ensure_ascii=False, indent=1, default=str),
                                                     encoding="utf-8")
+        _guardar_fotos(t, bot / ".doctor")
         venv = Path(sys.executable).parent
         env = {"PATH": f"{venv}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": os.environ.get("HOME", "/tmp"),
                "LANG": "C.UTF-8", "CLAUDE_CODE_OAUTH_TOKEN": os.environ["CLAUDE_CODE_OAUTH_TOKEN"],
@@ -305,7 +350,7 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
             [claude, "-p", INSTRUCCIONES + f"\n\nMotivo de esta sesión: {motivo}", "--output-format", "json",
              "--model", MODELO, "--max-turns", "60", "--permission-mode", "acceptEdits",
              "--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(python -m pytest:*),Bash(python -m facturador.probar:*),"
-             "Bash(python -m facturador.explorar:*)"],
+             "Bash(python -m facturador.explorar:*),WebSearch,WebFetch"],
             cwd=bot, env=env, capture_output=True, text=True, timeout=40 * 60)
         try:
             salida_claude = json.loads(r.stdout)
@@ -326,7 +371,12 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
             c.connect(str(bot / ".doctor" / "explorar.sock")); c.sendall(b'{"cerrar": true}\n'); c.recv(16); c.close()
         except OSError:
             pass
+        correccion = _leer_correccion(bot / ".doctor" / "correccion.json")
         shutil.rmtree(bot / ".doctor", ignore_errors=True)
+        if correccion:
+            _aplicar_correccion(db, ticket_id, correccion)
+            resumen += f"\n\n(Corregí los datos del ticket con la foto: {json.dumps(correccion, ensure_ascii=False)} y lo reintenté.)"
+            estado = "dato_corregido"
 
         cambios = _git(repo, "status", "--porcelain")
         if cambios:
@@ -379,6 +429,8 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
     if estado == "aplicado":
         avisar("Arreglado solo", resumen[:900] + "\n\nYa se aplicó y el ticket se reintenta solo.",
                pr, "low")
+    elif estado == "dato_corregido":
+        avisar("Dato del ticket corregido", resumen[:900] + "\n\nEl ticket se reintenta solo.", prioridad="low")
     elif pr:
         avisar("Corrección lista para aprobar", resumen[:900] + "\n\nToca la configuración del doctor o del servidor: revísalo y dale Merge.",
                pr, "high")
