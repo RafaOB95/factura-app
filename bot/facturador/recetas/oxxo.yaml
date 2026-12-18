@@ -41,6 +41,9 @@ pasos:
       "[name='form:total']": "{ticket.total|monto2}"
   - clic: "[id='form:validarTicket']"
   - esperar: 6
+  # 18/dic: «El campo ID de Venta es inválido» lo dice el portal: es el ticket (dato mal leído), no la receta.
+  # Como rechazo del portal no entra el agente; el worker relee la foto enfocada en el ID y reintenta.
+  - error_si_texto: ["El campo [^.\n]{1,40} es inv[aá]lido[^.\n]*"]
   - exigir_js:
       codigo: "!!document.querySelector(\"[id='form:tblTickets'] img[src*='valida']\")"
       # 18/dic: verificado en el portal: con un ID de venta mal leído solo muestra «El campo ID de Venta es

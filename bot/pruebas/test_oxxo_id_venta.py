@@ -65,3 +65,40 @@ def test_no_prueba_variantes_si_fallo_al_emitir():
 def test_mensaje_del_portal_tambien_activa():
     import re
     assert re.search(RECETA["rechazo_candidato"], "El campo ID de Venta es inválido, verifícalo", re.I)
+
+
+# ---- 18/dic: «El campo ID de Venta es inválido» es rechazo del portal (el ticket), no falla de la receta.
+# Antes caía en exigir_js (PortalError): entraba el agente, fallaba igual y el ticket se iba a «manual»
+# sin releer la foto.
+def _paso_error():
+    pasos = RECETA["pasos"]
+    i_validar = next(i for i, p in enumerate(pasos) if p.get("clic") == "[id='form:validarTicket']")
+    i_exigir = next(i for i, p in enumerate(pasos) if "exigir_js" in p)
+    i_error = next(i for i, p in enumerate(pasos) if "error_si_texto" in p)
+    assert i_validar < i_error < i_exigir
+    return pasos[i_error]
+
+
+def test_id_invalido_es_rechazo_del_portal(tmp_path):
+    import pytest
+    from playwright.sync_api import sync_playwright
+    paso = _paso_error()
+    res = motor.Resultado(estado="", receta="oxxo")
+    with sync_playwright() as p:
+        nav = p.chromium.launch()
+        page = nav.new_page()
+        page.set_content("<p>Ticket pendiente por validar</p><p>🤖¿Necesitas asistencia? GINA puede ayudarte.</p>"
+                         "<div>El campo ID de Venta es inválido, verifícalo en tu ticket de compra.</div>")
+        with pytest.raises(motor.PortalRechazo) as e:
+            motor.ejecutar_paso(page, paso, {}, res, tmp_path)
+        # Página sin el error (ticket validado): el paso no estorba
+        page.set_content("<table id='form:tblTickets'><tr><td><img src='valida.png'></td></tr></table>")
+        motor.ejecutar_paso(page, paso, {}, res, tmp_path)
+        nav.close()
+    msg = str(e.value)
+    assert msg.startswith("El campo ID de Venta es inválido")
+    # El motor sigue probando la otra lectura con este mensaje, y el worker lo releerá de la foto
+    import re
+    from backend.worker import NO_EXISTE
+    assert re.search(RECETA["rechazo_candidato"], msg, re.I)
+    assert NO_EXISTE.search(msg)
