@@ -72,6 +72,9 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
 
 /* ------------------------------------------------------------------ estado */
 let usuario = null, perfil = null, perfiles = [], comercios = [], tickets = [], facturas = [];
+// Operador: quien resuelve los códigos de seguridad de los portales en lugar del cliente.
+// oper.hay = hay operador (el cliente no ve códigos); oper.soy = este usuario es operador; codigos = tickets ajenos que esperan código
+let oper = { soy: false, hay: false }, codigos = [];
 let nuevoPerfil = false;   // el formulario de perfil está agregando otro RFC
 let vista = "inicio", filtro = null, abierto = null, foto = null, modoLogin = "entrar";
 const urls = {};   // caché de URLs firmadas
@@ -87,13 +90,18 @@ async function urlFirmada(ruta, { cache = true } = {}) {
 }
 
 async function cargar() {
-  const [p, c, t, f] = await Promise.all([
+  const [p, c, t, f, o] = await Promise.all([
     sb.from("perfiles_fiscales").select("*").order("creado"),
     sb.from("comercios").select("clave,nombre,rfcs,modo,nota").order("nombre"),
     sb.from("tickets").select("*").order("creado", { ascending: false }),
     sb.from("facturas").select("*").order("creado", { ascending: false }),
+    sb.rpc("info_operador"),
   ]);
-  perfiles = p.data || []; perfil = perfiles.find(x => x.predeterminado) || perfiles[0] || null; comercios = c.data || []; tickets = t.data || []; facturas = f.data || [];
+  perfiles = p.data || []; perfil = perfiles.find(x => x.predeterminado) || perfiles[0] || null; comercios = c.data || []; facturas = f.data || [];
+  if (!o.error && o.data) oper = o.data;
+  const todos = t.data || [];
+  tickets = todos.filter(x => !usuario || x.user_id === usuario.id);
+  codigos = oper.soy ? todos.filter(x => usuario && x.user_id !== usuario.id) : [];
 }
 
 /* ------------------------------------------------------------------ avisos al celular (Web Push) */
@@ -181,7 +189,7 @@ async function abrirDesdeAviso() {
   const id = q.get("ticket");
   if (!id) return;
   history.replaceState(null, "", location.pathname);
-  const t = tickets.find(x => x.id === id);
+  const t = buscar(id);
   if (!t) return;
   vista = "tickets"; abierto = id; pintar();
   if (q.get("accion") === "resolver" && t.falta_codigo && !t.captcha_pedido) {
@@ -193,6 +201,9 @@ async function abrirDesdeAviso() {
 /* ------------------------------------------------------------------ vistas */
 const V = $("vista");
 // Cada RFC ve solo lo suyo
+const buscar = id => tickets.find(x => x.id === id) || codigos.find(x => x.id === id);
+// El cliente no ve los códigos de seguridad cuando hay operador: los resuelve él
+const ocultarCodigo = t => oper.hay && !oper.soy && t.user_id === usuario?.id;
 const misTickets = () => perfil ? tickets.filter(t => !t.perfil_id || t.perfil_id === perfil.id) : tickets;
 const misFacturas = () => { const ids = new Set(misTickets().map(t => t.id)); return facturas.filter(f => ids.has(f.ticket_id)); };
 const corto = n => String(n || "").split(" ").slice(0, 1).join(" ").toLowerCase().replace(/^./, c => c.toUpperCase());
@@ -253,7 +264,8 @@ function venceDe(t) {
 const nombreComercio = t => t.datos?.comercio || comercios.find(c => c.clave === t.comercio_clave)?.nombre || "Ticket por revisar";
 
 function itemTicket(t) {
-  const e = t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" }
+  const e = ocultarCodigo(t) && (t.captcha_pedido || t.falta_codigo) ? ESTADOS.manual
+    : t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" }
     : t.pregunta ? { t: "Te preguntamos algo", c: "p-warn p-run" }
     : enCelular(t) ? { t: "Factúralo tú", c: "p-warn" }
     : t.falta_codigo && t.estado === "requiere_usuario" ? { t: "Falta el código", c: "p-warn" } : ESTADOS[t.estado];
@@ -308,6 +320,9 @@ function vTickets() {
   const res = (k, n, txt, cls = "") => `<button class="res ${cls}" data-filtro="${k}" aria-pressed="${filtro === k}"><b>${n}</b><span>${txt}</span></button>`;
   return `
     ${cajaAvisos()}
+    ${oper.soy && codigos.length ? `<div class="caja aviso"><p><b>Códigos pendientes de clientes: ${codigos.length}</b></p>
+      <p class="mini">Abre uno y toca «Resolver código»: el bot abre el portal y en unos segundos te muestra la imagen.</p>
+      <ul class="lista">${codigos.map(itemTicket).join("")}</ul></div>` : ""}
     <div class="resumen">
       ${res("accion", accion.length, "Esperan tu acción", accion.length ? "alerta" : "")}
       ${res("pronto", pronto.length, "Vencen esta semana", pronto.length ? "alerta" : "")}
@@ -492,7 +507,7 @@ async function confirmarTicket(t) {
 }
 
 async function subirAdjuntos(archivos) {
-  const t = tickets.find(x => x.id === abierto); if (!t) return;
+  const t = buscar(abierto); if (!t) return;
   const validos = archivos.filter(a => /\.(pdf|xml)$/i.test(a.name));
   if (!validos.length) return toast("Sube la factura en PDF o XML.");
   toast("Subiendo…");
@@ -542,7 +557,7 @@ function restaurarEscrito(g) {
 }
 
 async function pintarHoja() {
-  const t = tickets.find(x => x.id === abierto);
+  const t = buscar(abierto);
   if (!t) { abierto = null; firmaHoja = ""; $("capaHoja").innerHTML = ""; return; }
   // Con varios trabajadores, otros tickets cambian a cada rato: si ESTE no cambió, no se toca la hoja
   const firma = JSON.stringify([t.id, t.estado, t.mensaje, t.captcha_pedido, t.captcha_path, t.captcha_audio_path,
@@ -556,7 +571,9 @@ async function pintarHoja() {
   const fs = facturas.filter(f => f.ticket_id === t.id);
   const fila = (k, v) => v == null || v === "" ? "" : `<dt>${k}</dt><dd>${esc(v)}</dd>`;
   let accion = "";
-  if (t.captcha_pedido) accion = `
+  if (ocultarCodigo(t) && (t.captcha_pedido || t.falta_codigo))
+    accion = `<div class="caja"><p>Estamos generando tu factura. Te avisamos en cuanto esté lista.</p></div>`;
+  else if (t.captcha_pedido) accion = `
     <div class="caja aviso"><p><b>El portal pide un código de seguridad.</b> Ya llenamos todo lo demás; escribe lo que ves en la imagen.</p>
       ${t.mensaje && /no coincidió|imagen nueva|audio/.test(t.mensaje) ? `<p class="mini"><b>${esc(t.mensaje)}</b></p>` : ""}
       <img class="captcha-img" id="imgCap" alt="Código de seguridad">
@@ -1055,7 +1072,7 @@ document.addEventListener("change", async ev => {
   if (ev.target.id === "inAdj" && ev.target.files.length) return subirAdjuntos([...ev.target.files]);
   if (ev.target.id === "tCom") pintarCamposComercio();
   if (ev.target.id === "kCom") {   // otro comercio pide otros números: rehacer el formulario sin perder lo escrito
-    const t = tickets.find(x => x.id === abierto); if (!t) return;
+    const t = buscar(abierto); if (!t) return;
     const b = { comercio_clave: ev.target.value, fecha: $("kFecha").value, total: $("kTotal").value, forma_pago_sat: $("kPago").value };
     document.querySelectorAll("[data-corr]").forEach(i => b[i.dataset.corr] = i.value);
     t._borrador = b; pintarHoja();
@@ -1069,7 +1086,7 @@ const restaurarFormTicket = o => { if ($("tCom")) { $("tCom").value = o.tCom || 
 document.addEventListener("click", async ev => {
   const el = ev.target.closest("button, a[data-bajar], [data-cerrar], [data-varias], [data-cerrar-capa]");
   if (!el) return;
-  const t = abierto && tickets.find(x => x.id === abierto);
+  const t = abierto && buscar(abierto);
   if (el.dataset.ir) { vista = el.dataset.ir; filtro = null; abierto = null; nuevoPerfil = false; window.scrollTo(0, 0); return pintar(); }
   if (el.id === "chipPerfil") return elegirPerfil();
   if (el.dataset.usarPerfil) return usarPerfil(el.dataset.usarPerfil);
@@ -1268,6 +1285,7 @@ async function alEntrar(session) {
       pintarSuave();
       for (const t of tickets) {
         const a = antes.get(t.id);
+        if (ocultarCodigo(t)) continue;
         if (t.captcha_pedido && !a?.captcha_pedido) toast(`${nombreComercio(t)}: escribe el código de seguridad`);
         if (t.falta_codigo && t.estado === "requiere_usuario" && !(a?.falta_codigo && a?.estado === "requiere_usuario"))
           toast(`${nombreComercio(t)}: falta el código de seguridad; ábrelo y toca «Resolver código»`);
@@ -1284,14 +1302,16 @@ async function refrescar() {
   const escribiendo = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
   if (escribiendo) return;   // no borrar un código o un dato a medio escribir
   try {
-    const antes = JSON.stringify([tickets, facturas]);
+    const antes = JSON.stringify([tickets, facturas, codigos]);
     await cargar();
-    if (JSON.stringify([tickets, facturas]) !== antes) pintarSuave();
+    if (JSON.stringify([tickets, facturas, codigos]) !== antes) pintarSuave();
   } catch (_) {}
 }
 document.addEventListener("visibilitychange", refrescar);
 window.addEventListener("focus", refrescar);
 setInterval(refrescar, 20000);
+// El operador con un código de cliente abierto: se recarga cada 3 s (esos tickets no llegan por la conexión en vivo)
+setInterval(() => { if (oper.soy && abierto && codigos.some(x => x.id === abierto)) refrescar(); }, 3000);
 // Desde el atajo de Apple Pay (o un enlace): …/#foto abre directo la pantalla de la foto
 window.addEventListener("hashchange", () => {
   if (location.hash !== "#foto" || !usuario || !perfil) return;
