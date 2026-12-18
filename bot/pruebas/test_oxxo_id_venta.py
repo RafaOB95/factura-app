@@ -10,7 +10,17 @@ from facturador import motor
 
 RECETA = yaml.safe_load((Path(__file__).parents[1] / "facturador/recetas/oxxo.yaml").read_text(encoding="utf-8"))
 FORMATO = RECETA["formato_campos"]["id_venta"]
-MSG = "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden, o ya fue facturado)"
+MSG = "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden con el ticket)"
+
+
+def test_mensaje_de_no_validar_no_se_confunde_con_ya_facturado():
+    import re
+    pasos = [p for p in RECETA["pasos"] if isinstance(p, dict) and "exigir_js" in p]
+    msgs = [p["exigir_js"]["mensaje"] for p in pasos]
+    assert MSG in msgs
+    for m in msgs:
+        assert not re.search(r"ya (fue|ha sido|se ha) factur", m, re.I)
+    assert re.search(RECETA["rechazo_candidato"], MSG, re.I)
 
 
 def _res(estado, mensaje="", fase="preparar"):

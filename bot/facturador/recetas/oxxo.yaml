@@ -43,7 +43,10 @@ pasos:
   - esperar: 6
   - exigir_js:
       codigo: "!!document.querySelector(\"[id='form:tblTickets'] img[src*='valida']\")"
-      mensaje: "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden, o ya fue facturado)"
+      # 18/dic: verificado en el portal: con un ID de venta mal leído solo muestra «El campo ID de Venta es
+      # inválido» (no dice nada de facturado). El mensaje NO debe decir «ya fue facturado»: el worker lo toma
+      # como factura ya emitida y manda el ticket a «manual» en vez de releer la foto.
+      mensaje: "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden con el ticket)"
   - clic: "[id='form:continuar']"
   - esperar: 4
   - llenar:
