@@ -1383,6 +1383,29 @@ def variantes_formato(valor, formato: str, maximo: int = 3) -> list[str]:
     return [alt for _, alt in sorted(salida)[:maximo]]
 
 
+# Letras y números que se parecen a la vista (misma clase: letra por letra, número por número). Sirven cuando
+# la lectura ya tiene la forma correcta pero el portal la rechaza (OXXO 18/dic: «DZO3» rechazado).
+PARECIDOS = {"O": "QDCG", "Q": "OD", "D": "OB", "C": "GO", "G": "CO", "M": "NH", "N": "MH", "H": "NM",
+             "U": "V", "V": "U", "E": "F", "F": "E", "I": "LT", "L": "I", "T": "I", "K": "X", "X": "K",
+             "P": "R", "R": "P", "B": "D",
+             "0": "86", "8": "03", "6": "0", "9": "0", "1": "7", "7": "1", "3": "8", "5": "6"}
+
+
+def parecidos_formato(valor, formato: str, maximo: int = 6) -> list[str]:
+    """Variantes de un valor que YA cumple el formato, cambiando un solo carácter por uno parecido a la vista.
+    Empieza por el final (la parte de tienda/caja es la que más se borra)."""
+    v = str(valor or "").strip().upper()
+    if not v or not re.fullmatch(formato, v):
+        return []
+    salida = []
+    for i in range(len(v) - 1, -1, -1):
+        for otro in PARECIDOS.get(v[i], ""):
+            alt = v[:i] + otro + v[i + 1:]
+            if re.fullmatch(formato, alt) and alt not in salida:
+                salida.append(alt)
+    return salida[:maximo]
+
+
 def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos: int = 4, **kw) -> Resultado:
     """
     Como `facturar`, pero si el portal no reconoce el ticket prueba los demás valores candidatos
@@ -1399,7 +1422,19 @@ def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos:
     cands = (ticket or {}).get("candidatos") or {}
     variantes = {campo: variantes_formato((ticket or {}).get(campo), fmt)
                  for campo, fmt in (receta.get("formato_campos") or {}).items()}
+    # Candidatos de otros campos (p. ej. los que propuso el doctor al ver la foto) van primero
+    for campo, vs in cands.items():
+        if campo in ("folio", "total") or not isinstance(vs, list):
+            continue
+        actual = str((ticket or {}).get(campo) or "")
+        variantes[campo] = _unicos([v for v in vs if str(v) != actual] + (variantes.get(campo) or []))
+    # Si la lectura ya tiene la forma correcta y aun así el portal la rechaza: caracteres parecidos
+    for campo, fmt in (receta.get("formato_campos") or {}).items():
+        if not variantes.get(campo):
+            variantes[campo] = parecidos_formato((ticket or {}).get(campo), fmt)
     variantes = {c: vs for c, vs in variantes.items() if vs}
+    if variantes:   # la validación es de solo lectura: con candidatos de un campo se permiten más intentos
+        max_intentos = max(max_intentos, 1 + min(8, sum(len(v) for v in variantes.values())))
 
     def no_reconocido(r: Resultado) -> bool:
         return bool(patron) and r.estado == "rechazado" and r.fase == "preparar" \
