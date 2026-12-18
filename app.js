@@ -192,7 +192,8 @@ async function abrirDesdeAviso() {
   const t = buscar(id);
   if (!t) return;
   vista = "tickets"; abierto = id; pintar();
-  if (q.get("accion") === "resolver" && t.falta_codigo && !t.captcha_pedido) {
+  // Aviso de «escribe el código» tocado tarde: ese código ya caducó; se abre el portal otra vez para uno nuevo
+  if (["resolver", "codigo"].includes(q.get("accion")) && t.falta_codigo && !t.captcha_pedido) {
     const r = await sb.rpc("resolver_codigo", { p_id: id });
     if (r.data === "en_cola") { t.estado = "en_cola"; pintar(); toast("Abriendo el portal; en unos segundos aparece el código."); }
   }
@@ -1165,7 +1166,12 @@ document.addEventListener("click", async ev => {
   if ("captcha" in el.dataset && t) {
     const c = $("hCap").value.trim(); if (!c) return toast("Escribe el código que ves en la imagen.");
     const r = await sb.rpc("responder_captcha", { p_id: t.id, p_codigo: c });
-    return toast(r.data ? "Código enviado; seguimos en el portal." : "El código ya expiró; te pediremos otro.");
+    if (r.data) return toast("Código enviado; seguimos en el portal.");
+    // Se tardó y el código caducó: sin hacer nada más, se vuelve a abrir el portal y llega una imagen nueva
+    if ($("hCap")) $("hCap").value = "";
+    const r2 = await sb.rpc("resolver_codigo", { p_id: t.id });
+    if (r2.data === "en_cola") { t.estado = "en_cola"; t.captcha_pedido = null; pintar(); pintarHoja(); }
+    return toast("Ese código ya caducó. Abrimos el portal otra vez: en unos segundos aparece uno nuevo.");
   }
   if ("celular" in el.dataset && t) return facturarEnCelular(t);
   if ("yaFacture" in el.dataset && t) {
