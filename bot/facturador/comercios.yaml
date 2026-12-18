@@ -111,6 +111,13 @@ deprisa:              # Estacionamientos Deprisa (sin CAPTCHA); receta en borrad
   receta: deprisa
   modo: auto
 
+setggi:               # SET GG1 estacionamientos (Palmas Uno, etc.); recorrido 18/dic, receta en borrador
+  rfc: [ST0970624BH8]
+  alias: [set gg1, setggi, estacionamiento palmas uno, estacionamientos set]
+  dominio: setggi.com
+  receta: setggi
+  modo: auto
+
 # --- Con CAPTCHA visible: flujo asistido (la app llena todo y el usuario escribe el código)
 chedraui:
   rfc: [TCH850701RM1]
