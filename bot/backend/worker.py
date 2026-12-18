@@ -607,6 +607,11 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                  (json.dumps({"folio": res.datos["folio_usado"],
                                               "total": float(res.datos.get("total_usado", ticket.get("total")))}), t["id"]))
                     print(f"[{worker}] el portal reconoció el folio {res.datos['folio_usado']}", flush=True)
+                if res.datos.get("campos_usados"):
+                    # Otra lectura del OCR (p. ej. ID de venta de OXXO con O en vez de 0) que el portal sí aceptó
+                    conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                                 (json.dumps(res.datos["campos_usados"]), t["id"]))
+                    print(f"[{worker}] el portal aceptó la otra lectura {res.datos['campos_usados']}", flush=True)
 
                 origen = "receta"
                 # Reparación automática: si la receta (aprendida o escrita) falla antes de emitir por algo que NO

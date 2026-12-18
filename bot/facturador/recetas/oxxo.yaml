@@ -4,7 +4,8 @@
 # Aprendizajes:
 # - La fecha es un calendario de solo lectura: hay que abrirlo y elegir el día. Si se escribe por
 #   JS, el servidor responde ConcurrentModificationException.
-# - Folio = "Fol_Vta"; ID de venta = "ID=" (p. ej. 10MEX50JCT1); total con 2 decimales.
+# - Folio = "Fol_Vta"; ID de venta = "ID=" (p. ej. 10MEX50JCT1, 10MEX50DZO3: 2 dígitos, 3 letras,
+#   2 dígitos, 3 letras de la tienda y la caja); total con 2 decimales.
 # - Validar Ticket → aparece una palomita (img valida) en la tabla → Continuar.
 # - Régimen y Uso CFDI son selectOneMenu de PrimeFaces (se eligen por su widget); Uso se carga
 #   después del régimen. Domicilio no es obligatorio (CFDI 4.0 solo usa el CP).
@@ -14,6 +15,11 @@
 # - Después: Enviar correo (form:emailEnv) / Descargar PDF / Descargar XML (descargas normales).
 nombre: oxxo
 estado: borrador
+# 18/dic: el OCR leyó «10MEX50DZ03» y el ticket decía «10MEX50DZO3» (la tienda lleva letras). Si OXXO no
+# valida, el motor prueba las lecturas 0/O, 1/I... que sí tienen la forma del ID (validar es de solo lectura).
+rechazo_candidato: "no validó el ticket|ID de Venta es inv"
+formato_campos:
+  id_venta: '\d{2}[A-Z]{3}\d{2}[A-Z]{3}\d'
 variables:
   # Elige en un selectOneMenu de PrimeFaces la opción cuyo texto contiene `txt` (sin acentos ni mayúsculas).
   # (Las variables se insertan tal cual: aquí las llaves son sencillas.)

@@ -10,6 +10,7 @@ explícitamente (emitir=True): una factura emitida no se puede corregir ni cance
 
 from __future__ import annotations
 
+import itertools
 import re
 import time
 from dataclasses import dataclass, field
@@ -1353,6 +1354,35 @@ def _unicos(valores) -> list:
     return salida
 
 
+# Confusiones típicas del OCR entre letra y número (OXXO 18/dic: «50DZO3» se leyó «50DZ03»)
+CONFUSIONES_OCR = {"0": "O", "O": "0", "1": "I", "I": "1", "5": "S", "S": "5", "8": "B", "B": "8",
+                   "2": "Z", "Z": "2"}
+
+
+def variantes_formato(valor, formato: str, maximo: int = 3) -> list[str]:
+    """
+    Lecturas alternativas de `valor` que sí cumplen `formato` (regex de todo el valor), cambiando solo
+    caracteres que el OCR suele confundir (0/O, 1/I, 5/S, 8/B, 2/Z). Si el valor ya cumple, no hay variantes.
+    Ordenadas de menos a más cambios.
+    """
+    v = str(valor or "").strip().upper()
+    if not v or re.fullmatch(formato, v):
+        return []
+    dudosos = [i for i, ch in enumerate(v) if ch in CONFUSIONES_OCR][:10]
+    salida: list[tuple[int, str]] = []
+    for combo in itertools.product((False, True), repeat=len(dudosos)):
+        if not any(combo):
+            continue
+        chars = list(v)
+        for i, cambia in zip(dudosos, combo):
+            if cambia:
+                chars[i] = CONFUSIONES_OCR[chars[i]]
+        alt = "".join(chars)
+        if re.fullmatch(formato, alt):
+            salida.append((sum(combo), alt))
+    return [alt for _, alt in sorted(salida)[:maximo]]
+
+
 def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos: int = 4, **kw) -> Resultado:
     """
     Como `facturar`, pero si el portal no reconoce el ticket prueba los demás valores candidatos
@@ -1361,37 +1391,48 @@ def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos:
 
     La receta activa esto con `rechazo_candidato: "<texto del error del portal>"`.
     Los candidatos viven en ticket["candidatos"] = {"folio": [...], "total": [...]} (ver cruce.py).
+    Con `formato_campos: {campo: regex}` la receta además prueba lecturas alternativas del OCR (0/O, 1/I...)
+    de los campos que no cumplen el formato del comercio (p. ej. el ID de venta de OXXO).
     """
     res = facturar(receta, ticket, perfil, **kw)
     patron = receta.get("rechazo_candidato")
     cands = (ticket or {}).get("candidatos") or {}
+    variantes = {campo: variantes_formato((ticket or {}).get(campo), fmt)
+                 for campo, fmt in (receta.get("formato_campos") or {}).items()}
+    variantes = {c: vs for c, vs in variantes.items() if vs}
 
     def no_reconocido(r: Resultado) -> bool:
         return bool(patron) and r.estado == "rechazado" and r.fase == "preparar" \
             and re.search(patron, r.mensaje or "", re.I) is not None
 
-    if not no_reconocido(res) or not cands:
+    if not no_reconocido(res) or not (cands or variantes):
         return res
 
+    # Primero las otras lecturas de los campos con formato conocido; luego las combinaciones de folio y total
+    pruebas: list[dict] = [{campo: alt} for campo, vs in variantes.items() for alt in vs]
     folios = _unicos([ticket.get("folio"), *cands.get("folio", [])])
     totales = _unicos([ticket.get("total"), *cands.get("total", [])])
-    intentados = {(str(folios[0]) if folios else "", str(totales[0]) if totales else "")}
-    intentos, ultimo = 1, res
+    base = (str(folios[0]) if folios else "", str(totales[0]) if totales else "")
     for total in totales:
         for folio in folios:
-            clave = (str(folio), str(total))
-            if clave in intentados:
-                continue
-            if intentos >= max_intentos:
-                ultimo.bitacora.append(f"se probaron {intentos} combinaciones sin que el portal reconociera el ticket")
-                return ultimo
-            intentados.add(clave)
-            intentos += 1
-            r = facturar(receta, {**ticket, "folio": folio, "total": total}, perfil, **kw)
-            r.bitacora.insert(0, f"candidato: folio={folio} total={total}")
-            if not no_reconocido(r):
-                r.datos["folio_usado"] = str(folio)
-                r.datos["total_usado"] = str(total)
-                return r
-            ultimo = r
+            if (str(folio), str(total)) != base:
+                pruebas.append({"folio": folio, "total": total})
+
+    intentos, ultimo = 1, res
+    for cambio in pruebas:
+        if intentos >= max_intentos:
+            ultimo.bitacora.append(f"se probaron {intentos} combinaciones sin que el portal reconociera el ticket")
+            return ultimo
+        intentos += 1
+        r = facturar(receta, {**ticket, **cambio}, perfil, **kw)
+        r.bitacora.insert(0, "candidato: " + " ".join(f"{k}={v}" for k, v in cambio.items()))
+        if not no_reconocido(r):
+            if "folio" in cambio:
+                r.datos["folio_usado"] = str(cambio["folio"])
+                r.datos["total_usado"] = str(cambio["total"])
+            otros = {k: v for k, v in cambio.items() if k not in ("folio", "total")}
+            if otros:
+                r.datos["campos_usados"] = otros
+            return r
+        ultimo = r
     return ultimo
