@@ -1,3 +1,6 @@
+-- El modo de comercio «celular» (portal con firewall anti-bots: se factura desde el celular del cliente).
+alter type modo_comercio add value if not exists 'celular';
+
 -- Portales con firewall anti-bots (Autopista Chamapa, La Comer, Farmacias Guadalajara...): el cliente factura desde
 -- la app con el portal abierto en su celular. Cuando el portal dice «Factura generada», la app marca el ticket.
 -- Solo el dueño del ticket, solo tickets que el bot pasó al celular (datos.en_celular) y que aún no tienen factura.
