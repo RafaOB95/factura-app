@@ -218,6 +218,9 @@ FILTROS = {
     "ultimos7": lambda v: re.sub(r"\D", "", str(v))[-7:],
     # Hora de compra (HH:MM:SS) del texto del ticket: "Fecha de Compra:11/12/2026 13:06:02" (eGas pide la hora)
     "hora_compra": lambda v: _hora_compra(v),
+    # Nombre del estacionamiento impreso tras "ESTACIONAMIENTO" (SET GG1: "PALMASUNO"), en mayúsculas y sin espacios
+    "hora_cobro": lambda v: _hora_cobro(v),
+    "estacionamiento_nombre": lambda v: _estacionamiento_nombre(v),
     "rfc_base": lambda v: str(v)[:-3],      # Chedraui pide el RFC en dos campos
     "homoclave": lambda v: str(v)[-3:],
     # Para portales que muestran la descripción en vez de la clave del SAT
@@ -227,6 +230,22 @@ FILTROS = {
     "regimen_nombre": lambda v: REGIMENES.get(str(v), str(v)),
     "uso_nombre": lambda v: USOS_CFDI.get(str(v), str(v)),
 }
+
+def _hora_cobro(texto) -> str:
+    # "Fecha: 14/12/202619:35:56(-6)" (hora del cobro, HH:MM; el OCR pega la fecha con la hora)
+    m = re.search(r"Fecha\s*:\s*\d{1,2}/\d{1,2}/\d{4}\s*(\d{2}):(\d{2})", str(texto), re.I)
+    if not m:
+        raise RecetaIncompleta("falta la hora del cobro en el ticket")
+    return f"{m.group(1)}:{m.group(2)}"
+
+
+def _estacionamiento_nombre(texto) -> str:
+    m = re.search(r"ESTACIONAMIENTOS?[ \t]+([^\n]+)", str(texto), re.I)
+    nombre = re.sub(r"[^A-Z0-9]", "", m.group(1).upper()) if m else ""
+    if not nombre:
+        raise RecetaIncompleta("falta el nombre del estacionamiento en el ticket")
+    return nombre
+
 
 def _hora_compra(texto) -> str:
     t = str(texto)
