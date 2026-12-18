@@ -89,6 +89,7 @@ def terminar_simulado(conn, t: dict, worker: str, perfil: dict, emitiendo: bool)
     solo y vuelve a la fila para emitir en la siguiente vuelta. Solo se queda en «listo» si el perfil pide confirmar,
     o si ya venía autorizado y aun así no emitió (para no dar vueltas sin fin)."""
     if (perfil or {}).get("emitir_sin_confirmar") and not emitiendo:
+        conn.execute("update tickets set datos = datos || '{\"intento_emitir\": true}'::jsonb where id = %s", (t["id"],))
         estado = terminar(conn, t, worker, "por_emitir", "el portal reconoce el ticket; facturando")
         # terminar_trabajo borra la autorización al cambiar de estado: se pone después
         conn.execute("""update tickets set autorizado_en = now(), proximo_intento = now()
@@ -96,6 +97,9 @@ def terminar_simulado(conn, t: dict, worker: str, perfil: dict, emitiendo: bool)
         return estado
     return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
 
+
+MENSAJE_YA_FACTURADO = ("El portal indica que este ticket ya fue facturado antes. Si lo facturaste tú, no hace falta "
+                        "hacer nada más; si no, revisa con el comercio.")
 
 MENSAJE_CELULAR = ("Este portal solo deja facturar desde tu celular. Toca «Facturar desde mi celular»: "
                    "llenamos todo y tú solo confirmas.")
@@ -567,9 +571,13 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     # El usuario pidió facturar sin confirmar: se marca autorizado justo antes de emitir
                     if not perfil["emitir_sin_confirmar"]:
                         return False
-                    conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
+                    conn.execute("""update tickets set autorizado_en = now(),
+                                    datos = datos || '{"intento_emitir": true}'::jsonb where id = %s""", (t["id"],))
                     nonlocal_auto[0] = True
                     return True
+                if emitiendo:
+                    conn.execute("update tickets set datos = datos || '{\"intento_emitir\": true}'::jsonb where id = %s",
+                                 (t["id"],))
                 res, receta_nueva, nombre = agente.facturar_con_agente(
                     cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
                     receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
@@ -596,6 +604,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         and receta.get("estado") in ("verificada", "aprendida", "borrador")):
                     conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
                     emitiendo = auto = True
+                if emitiendo:   # queda constancia de que NOSOTROS intentamos emitir (ver «ya facturado» más abajo)
+                    conn.execute("update tickets set datos = datos || '{\"intento_emitir\": true}'::jsonb where id = %s",
+                                 (t["id"],))
                 res = motor.facturar_probando(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
                                               headless=headless, variables=c["variables"], pedir_captcha=pedir,
                                               permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
@@ -731,7 +742,15 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                     "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             if res.estado == "rechazado":
-                if re.search(r"ya (fue|ha sido|se ha) factur", res.mensaje or "", re.I):
+                if re.search(r"ya (fue|ha sido|se ha) factur|facturado previamente", res.mensaje or "", re.I) \
+                        and not emitiendo and not (t["datos"] or {}).get("intento_emitir"):
+                    # Nosotros nunca intentamos emitirlo: lo facturó el usuario (u otro) por fuera. No se pierde tiempo
+                    # ni se llama al doctor: se avisa y se cierra.
+                    datos_t = {**(t["datos"] or {}), "sin_factura": {"motivo": "ya_facturado", "mensaje": MENSAJE_YA_FACTURADO}}
+                    conn.execute("update tickets set datos = %s where id = %s",
+                                 (json.dumps(datos_t, ensure_ascii=False, default=str), t["id"]))
+                    return terminar(conn, {**t, "datos": datos_t}, worker, "rechazado", MENSAJE_YA_FACTURADO, captura)
+                if re.search(r"ya (fue|ha sido|se ha) factur|facturado previamente", res.mensaje or "", re.I):
                     # El ticket SÍ está facturado (quizá por un intento anterior): no es un rechazo
                     conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
                                  ((c or {}).get("clave"), t["id"], "ya facturado en el portal pero sin XML/PDF en la app: "
