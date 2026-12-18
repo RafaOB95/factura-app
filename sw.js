@@ -1,5 +1,5 @@
 // Guarda la "cáscara" de la app para que abra rápido; los datos siempre vienen de Supabase.
-const VERSION = "factura-v36";
+const VERSION = "factura-v37";
 const CASCARA = ["./", "index.html", "app.js", "escaner.js", "estilos.css", "supabase.js", "manifest.webmanifest", "icono.svg", "icono-192.png", "icono-512.png"];
 // cache: "reload" = siempre del servidor (no de la caché del navegador, que GitHub Pages deja 10 min)
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(CASCARA.map(u => new Request(u, { cache: "reload" }))))); self.skipWaiting(); });

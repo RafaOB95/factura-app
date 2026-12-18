@@ -20,6 +20,7 @@ const ESTADOS = {
   error:            { t: "En proceso",           c: "p-info p-run" },
   vencido:          { t: "Vencido",              c: "p-muted" },
 };
+const SIN_FACTURA = { t: "Sin factura en línea", c: "p-muted" };
 // Lo que ve el cliente: nada de detalles internos (selectores, recetas, "ajustando el portal"...). Si el mensaje del
 // bot suena técnico, se cambia por uno genérico; los mensajes claros del portal ("ticket no encontrado") sí se muestran.
 const TECNICO = /clic|selector|receta|agente|doctor|ajustando|revisamos|revisando|portal no mostr|no encontr[ée] '|timeout|error:|[\[\]{}<>]|#[a-z_]/i;
@@ -269,6 +270,7 @@ function itemTicket(t) {
     : t.captcha_pedido ? { t: "Escribe el código", c: "p-warn p-run" }
     : t.pregunta ? { t: "Te preguntamos algo", c: "p-warn p-run" }
     : enCelular(t) ? { t: "Factúralo tú", c: "p-warn" }
+    : t.datos?.sin_factura ? SIN_FACTURA
     : t.falta_codigo && t.estado === "requiere_usuario" ? { t: "Falta el código", c: "p-warn" } : ESTADOS[t.estado];
   return `<li><button class="item" data-abrir="${t.id}">
     <span class="com">${esc(nombreComercio(t))}</span>
@@ -313,7 +315,7 @@ function vInicio() {
 
 function vTickets() {
   const ts = misTickets().filter(t => t.estado !== "facturado");
-  const accion = ts.filter(t => t.captcha_pedido || t.pregunta || ["leido", "listo", "requiere_usuario", "rechazado"].includes(t.estado));
+  const accion = ts.filter(t => t.captcha_pedido || t.pregunta || ["leido", "listo", "requiere_usuario", "rechazado"].includes(t.estado) && !t.datos?.sin_factura);
   const pronto = ts.filter(t => t.vence && diasA(t.vence) <= 7 && diasA(t.vence) >= 0);
   const curso = ts.filter(t => ["subido", "en_cola", "procesando", "por_emitir", "error", "manual"].includes(t.estado));
   const grupos = { accion, pronto, curso };
@@ -568,7 +570,7 @@ async function pintarHoja() {
   const mismoTicket = firmaHoja.startsWith(JSON.stringify([t.id]).slice(0, -1));
   const escrito = mismoTicket ? guardarEscrito() : null;
   firmaHoja = firma;
-  const e = enCelular(t) ? { t: "Factúralo tú", c: "p-warn" } : ESTADOS[t.estado], d = t.datos || {};
+  const e = enCelular(t) ? { t: "Factúralo tú", c: "p-warn" } : t.datos?.sin_factura ? SIN_FACTURA : ESTADOS[t.estado], d = t.datos || {};
   const fs = facturas.filter(f => f.ticket_id === t.id);
   const fila = (k, v) => v == null || v === "" ? "" : `<dt>${k}</dt><dd>${esc(v)}</dd>`;
   let accion = "";
@@ -595,6 +597,7 @@ async function pintarHoja() {
       <div class="dos"><button class="btn prim" data-abrir="${esc(t.datos.duplicado_de)}">Ver la factura</button>
       <button class="btn" data-borrar>Borrar este</button></div></div>`;
   else if (enCelular(t)) accion = cajaCelular(t);
+  else if (t.datos?.sin_factura) accion = `<div class="caja aviso"><p>${esc(t.datos.sin_factura.mensaje || t.mensaje || "")}</p></div>`;
   else if (t.estado === "leido" || t.estado === "rechazado") accion = formCorregir(t);
   else if (t.estado === "listo") accion = `<div class="caja bien"><p><b>El portal ya reconoció tu ticket.</b> Revisa que el total sea correcto y factura.</p>
       <button class="btn prim full" data-autorizar>Facturar</button></div>`;
