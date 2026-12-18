@@ -410,37 +410,56 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
     return pedir
 
 
+# Etiquetas del portal que ya sabemos contestar con los datos del ticket
+CAMPOS_CONOCIDOS = [
+    (r"ticket|folio|n[uú]m(ero)?\.?\s*(de\s*)?(ticket|venta|operaci)|transacci", ("folio", "folio_largo", "ticket")),
+    (r"c[oó]digo.*factur|efactura|token", ("codigo_facturacion",)),
+    (r"total|importe|monto", ("total",)),
+    (r"fecha", ("fecha",)),
+    (r"sucursal|tienda", ("sucursal",)),
+    (r"rfc.*emisor", ("rfc_emisor",)),
+]
+
+
+def respuesta_por_etiqueta(campos: list[dict], datos: dict) -> dict:
+    out = {}
+    for c in campos:
+        et = (c.get("etiqueta") or c.get("sel") or "").lower()
+        for patron, llaves in CAMPOS_CONOCIDOS:
+            if re.search(patron, et):
+                v = next((datos.get(k) for k in llaves if datos.get(k) not in (None, "")), None)
+                if v is not None and not c.get("opciones"):
+                    out[c.get("sel") or c.get("etiqueta")] = str(v).replace(" ", "")
+                break
+    return out
+
+
 def preguntar_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 2.0):
     """
-    Devuelve la función que el motor llama cuando el portal pide un dato que no tenemos:
-    la app le muestra al usuario la pregunta (texto o la misma lista del portal) y el bot espera su respuesta.
-    Si no responde a tiempo, la pregunta se queda en la app: al contestarla, el ticket vuelve a la cola
-    y la respuesta se usa sin volver a preguntar (ver responder_pregunta en sql/2026-12-10_preguntas.sql).
+    Devuelve la función que el motor llama cuando el portal pide un dato que no tenemos.
+    El cliente NUNCA contesta (lo pidió Rafa): primero se contesta con los datos del ticket, luego la IA mira la
+    foto y la pantalla del portal; si aun así no se sabe, se manda al doctor (entra al portal y aprende) y el
+    cliente solo ve «En proceso».
     """
     def preguntar(motivo: str, campos: list[dict], png: bytes | None) -> dict | None:
-        captura = almacen.subir(f"tickets/{t['user_id']}/pregunta/{t['id']}.png", png, "image/png") if png else None
-        avisos.avisar_usuario(conn, t.get("user_id"), f"{(t.get('datos') or {}).get('comercio') or 'El portal'} pide un dato",
-                              motivo or "Toca aquí para responder.", t["id"])
-        pregunta = {"motivo": motivo, "captura": captura,
-                    "campos": [{k: c.get(k) for k in ("sel", "etiqueta", "opciones", "valor")} for c in campos]}
-        conn.execute("""update tickets set pregunta = %s::jsonb, pregunta_pedida = now(), pregunta_respuesta = null,
-                        mensaje = %s where id = %s""",
-                     (json.dumps(pregunta, ensure_ascii=False), motivo, t["id"]))
-        limite = time.time() + (espera_max if usuario_presente(t) else 0)
-        while time.time() < limite:
-            fila = conn.execute("select pregunta_respuesta from tickets where id = %s", (t["id"],)).fetchone()
-            r = fila and fila["pregunta_respuesta"]
-            if r:
-                # Se guarda en el ticket para no volver a preguntar en los reintentos
-                conn.execute("""update tickets set pregunta = null, pregunta_pedida = null, pregunta_respuesta = null,
-                                mensaje = 'seguimos con los datos que nos diste',
-                                datos = jsonb_set(datos, '{respuestas}', coalesce(datos->'respuestas', '{}'::jsonb) || %s::jsonb)
-                                where id = %s""", (json.dumps(r, ensure_ascii=False), t["id"]))
-                t["datos"] = {**t["datos"], "respuestas": {**(t["datos"].get("respuestas") or {}), **r}}
-                return r
-            time.sleep(cada)
-        # Sin respuesta: la pregunta queda visible en la app (pregunta_pedida en null = el bot ya no espera)
-        conn.execute("update tickets set pregunta_pedida = null where id = %s", (t["id"],))
+        datos = {**(t.get("datos") or {}), **((t.get("datos") or {}).get("respuestas") or {})}
+        r = respuesta_por_etiqueta(campos, datos)
+        faltan = [c for c in campos if (c.get("sel") or c.get("etiqueta")) not in r]
+        if faltan:
+            try:
+                from facturador import lector_ia
+                r.update(lector_ia.responder_pregunta(fotos_del_ticket(almacen, t), motivo, faltan, datos, png))
+            except Exception as e:
+                print(f"[pregunta] IA: {e}", flush=True)
+        if all((c.get("sel") or c.get("etiqueta")) in r for c in campos):
+            conn.execute("""update tickets set datos = jsonb_set(datos, '{respuestas}',
+                              coalesce(datos->'respuestas', '{}'::jsonb) || %s::jsonb) where id = %s""",
+                         (json.dumps(r, ensure_ascii=False), t["id"]))
+            t["datos"] = {**(t.get("datos") or {}), "respuestas": {**((t.get("datos") or {}).get("respuestas") or {}), **r}}
+            print(f"[pregunta] {str(t['id'])[:8]} contestada sola: {list(r)}", flush=True)
+            return r
+        llamar_doctor(t, f"el portal pide «{motivo}» ({[c.get('etiqueta') for c in campos]}) y no supimos contestarlo; "
+                         "entra al portal, averigua el dato y enséñale a la receta")
         return None
     return preguntar
 
