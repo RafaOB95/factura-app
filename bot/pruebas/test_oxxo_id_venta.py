@@ -10,7 +10,7 @@ from facturador import motor
 
 RECETA = yaml.safe_load((Path(__file__).parents[1] / "facturador/recetas/oxxo.yaml").read_text(encoding="utf-8"))
 FORMATO = RECETA["formato_campos"]["id_venta"]
-MSG = "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden, o ya fue facturado)"
+MSG = next(p["exigir_js"]["mensaje"] for p in RECETA["pasos"] if "exigir_js" in p)
 
 
 def _res(estado, mensaje="", fase="preparar"):
@@ -55,3 +55,15 @@ def test_no_prueba_variantes_si_fallo_al_emitir():
 def test_mensaje_del_portal_tambien_activa():
     import re
     assert re.search(RECETA["rechazo_candidato"], "El campo ID de Venta es inválido, verifícalo", re.I)
+
+
+def test_rechazo_generico_no_se_toma_como_ya_facturado():
+    """18/dic: el texto fijo de la receta decía «o ya fue facturado» y el worker lo tomó como ticket ya
+    facturado (avisó «estamos recuperando tu XML y PDF» sin haber factura)."""
+    import inspect
+    import re
+    from backend import worker
+    fuente = inspect.getsource(worker)
+    patron = re.search(r're\.search\(r"(ya \(fue[^"]+)"', fuente).group(1)
+    assert not re.search(patron, MSG, re.I)
+    assert re.search(patron, "Este ticket ya fue facturado", re.I)

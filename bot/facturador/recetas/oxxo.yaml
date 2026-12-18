@@ -43,7 +43,7 @@ pasos:
   - esperar: 6
   - exigir_js:
       codigo: "!!document.querySelector(\"[id='form:tblTickets'] img[src*='valida']\")"
-      mensaje: "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden, o ya fue facturado)"
+      mensaje: "OXXO no validó el ticket (folio, ID de venta, fecha o total no coinciden, o el ticket ya tiene factura)"
   - clic: "[id='form:continuar']"
   - esperar: 4
   - llenar:
