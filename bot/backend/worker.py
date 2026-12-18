@@ -1191,7 +1191,9 @@ def revisar_atorados(conn, limite: int = 1) -> None:
         return
     filas = conn.execute("""select t.id, t.estado, left(coalesce(t.mensaje, ''), 300) mensaje from tickets t
         where (t.estado in ('rechazado', 'manual', 'error')
-               or (t.estado = 'requiere_usuario' and t.datos ? 'en_celular'))
+               or (t.estado = 'requiere_usuario' and t.datos ? 'en_celular')
+               -- una pregunta del portal que quedó para el cliente (de antes de que dejáramos de preguntarle)
+               or (t.estado = 'requiere_usuario' and t.pregunta is not null and not coalesce(t.falta_codigo, false)))
           and t.actualizado > now() - interval '7 days'
           and not (t.datos ? 'sin_factura')
           and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id
