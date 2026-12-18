@@ -3,9 +3,16 @@ nombre: costco
 estado: borrador
 pasos:
   - ir: https://www3.costco.com.mx/facturacion
-  - llenar:
-      "label=Ticket / Orden": "{ticket.folio}"
-      "label=Total pagado": "{ticket.total|monto2}"
-      "label=RFC": "{perfil.rfc}"
+  # 17/dic/2026: "Total pagado" tiene máscara de moneda; con fill() quedaba "$0.00334.00" y Continuar no avanzaba.
+  # Tecla por tecla queda "$334.00" (verificado en el portal). El campo se llama Ticket / Orden.
+  - escribir:
+      "#ticket": "{ticket.folio}"
+      "#monto": "{ticket.total|monto2}"
+      "#rfc": "{perfil.rfc}"
   - clic: "texto=Continuar"
-  - pendiente: "faltan los pasos después de Continuar"
+  - esperar: 4
+  # Si el portal ya muestra la factura (o al emitir), se bajan XML y PDF; si no hay botones no falla.
+  # No se pudo ver la pantalla posterior sin emitir (el ticket de prueba ya estaba facturado y el portal
+  # contestó "no corresponden"): ajustar con la siguiente factura real.
+  - descargar_auto: {}
+  - pendiente: "faltan los pasos después de Continuar (pantalla de datos fiscales y emitir)"
