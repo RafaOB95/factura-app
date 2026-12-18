@@ -1,0 +1,35 @@
+# Autopista La Venta – Chamapa (Kiosco Facturación, Grupo IDEAL).
+# El portal tiene un firewall anti-bots (FortiWeb, Attack ID 20000051, "Known Bots"): desde el servidor siempre sale
+# "Web Page Blocked" (5/5, 17/dic/2026); desde un navegador de persona abre normal. Por eso se factura DESDE EL CELULAR
+# DEL CLIENTE: la app abre el portal en un navegador dentro de la app, llena todo con estos pasos y el cliente toca
+# «Facturar». Recorrido real (17/dic/2026, ticket de $57, Interlomas carril 27):
+#   aviso «Aviso Importante 1» (×) → bienvenida («Cerrar») → «Facturar» → Entronque, Carril, ID Tránsito, Fecha-Hora
+#   (DD/MM/AAAA HH:MM:SS), Cantidad pagada SIN decimales → «Agregar ticket» → datos fiscales → «Facturar»
+#   → «Factura generada correctamente».
+# Plazo: el mes del cruce y el primer día natural del mes siguiente (diciembre, a más tardar el 31).
+nombre: Autopista La Venta - Chamapa
+portal: https://www.facturacioncha-vta.com.mx/
+pasos:
+  - {accion: clic, texto: "×", opcional: true, espera: 6}
+  - {accion: clic, texto: "Cerrar", dentro: "[role=dialog], .modal, mat-dialog-container", opcional: true, espera: 4}
+  - {accion: clic, texto: "Facturar", espera: 15}
+  - {accion: seleccionar, campo: "Entronque", indice: 0, valor: "{ticket.entronque|mayus}"}
+  - {accion: seleccionar, campo: "Carril", indice: 1, valor: "{ticket.carril|sin_ceros}"}
+  - {accion: llenar, campo: "ID Tránsito", valor: "{ticket.id_transito}"}
+  - {accion: llenar, campo: "Fecha-Hora", valor: "{ticket.fecha|fecha_dmy} {ticket.texto|hora_compra}"}
+  - {accion: llenar, campo: "Cantidad pagada", valor: "{ticket.total|entero_si_cabe}"}
+  - {accion: clic, texto: "Agregar ticket"}
+  - {accion: esperar, campo: "RFC", espera: 20}
+  - {accion: llenar, campo: "Email", valor: "{perfil.correo}"}
+  - {accion: llenar, campo: "Nombre o Razón Social", valor: "{perfil.nombre}"}
+  - {accion: llenar, campo: "Código Postal", valor: "{perfil.cp}"}
+  - {accion: llenar, campo: "RFC", valor: "{perfil.rfc}"}
+  - {accion: seleccionar, campo: "Regimen fiscal", valor: "{perfil.regimen}"}
+  - {accion: seleccionar, campo: "Uso de CFDI", valor: "{perfil.uso_cfdi|uso_nombre}"}
+  # Aquí se detiene: resalta el botón y el cliente toca «Facturar»
+  - {accion: alto, texto: "Facturar", ultimo: true}
+exito: ["Factura generada correctamente"]
+# Probado 17/dic con el ticket ya facturado: tras «Agregar ticket» sale un aviso «Ocurrió error al buscar el ticket:
+# Ticket facturado previamente».
+errores: ["facturado previamente", "ocurrió error", "no existe", "no se encontr", "ya fue facturado", "ya ha sido facturado",
+          "no es válid", "incorrect"]

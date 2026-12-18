@@ -259,3 +259,8 @@ details[open] summary { margin-bottom: 6px; }
 .partes-ticket { display: flex; flex-direction: column; gap: 4px; align-items: center; }
 .partes-ticket .foto-mini { margin: 0; }
 .escaner [hidden] { display: none !important; }
+
+/* Facturar desde el celular: datos para copiar */
+.btn.chico { padding: 4px 10px; min-height: 0; font-size: 14px; font-family: ui-monospace, monospace; }
+.caja details summary { cursor: pointer; margin: 8px 0; }
+.caja dl dd { margin: 0 0 6px; }
