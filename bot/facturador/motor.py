@@ -572,7 +572,7 @@ def preguntar_campos(page: Page, selectores: list[str], ctx: dict, res: Resultad
             png = None
         nuevas = preguntar(motivo, pendientes, png)
         if not nuevas:
-            raise RequiereUsuario(f"{motivo}. Te lo preguntamos en la app: {nombres}")
+            raise RequiereUsuario(f"{motivo}: {nombres}")
         respuesta.update(nuevas)
         previas.update(respuesta)
 

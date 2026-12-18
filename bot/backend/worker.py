@@ -98,6 +98,8 @@ def terminar_simulado(conn, t: dict, worker: str, perfil: dict, emitiendo: bool)
     return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
 
 
+MENSAJE_EN_PROCESO = "estamos generando tu factura; te avisamos en cuanto esté lista"
+
 MENSAJE_YA_FACTURADO = ("El portal indica que este ticket ya fue facturado antes. Si lo facturaste tú, no hace falta "
                         "hacer nada más; si no, revisa con el comercio.")
 
@@ -458,6 +460,7 @@ def preguntar_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float
             t["datos"] = {**(t.get("datos") or {}), "respuestas": {**((t.get("datos") or {}).get("respuestas") or {}), **r}}
             print(f"[pregunta] {str(t['id'])[:8]} contestada sola: {list(r)}", flush=True)
             return r
+        t["_pregunta_al_doctor"] = True   # el ticket queda «en proceso», no le pide nada al cliente
         llamar_doctor(t, f"el portal pide «{motivo}» ({[c.get('etiqueta') for c in campos]}) y no supimos contestarlo; "
                          "entra al portal, averigua el dato y enséñale a la receta")
         return None
@@ -741,6 +744,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
                     return terminar(conn, t, worker, "requiere_usuario",
                                     "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
+                if t.get("_pregunta_al_doctor"):
+                    return terminar(conn, t, worker, "manual", MENSAJE_EN_PROCESO, captura)
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
@@ -759,6 +764,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 if fila and fila["falta_codigo"]:
                     return terminar(conn, t, worker, "requiere_usuario",
                                     "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
+                if t.get("_pregunta_al_doctor"):
+                    return terminar(conn, t, worker, "manual", MENSAJE_EN_PROCESO, captura)
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             if res.estado == "rechazado":
                 if re.search(r"ya (fue|ha sido|se ha) factur|facturado previamente", res.mensaje or "", re.I) \
