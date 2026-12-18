@@ -17,6 +17,9 @@ nombre: oxxo
 estado: borrador
 # 18/dic: el OCR leyó «10MEX50DZ03» y el ticket decía «10MEX50DZO3» (la tienda lleva letras). Si OXXO no
 # valida, el motor prueba las lecturas 0/O, 1/I... que sí tienen la forma del ID (validar es de solo lectura).
+# 18/dic (explorar en el portal): fecha 11/12/2026, folio y total 15.00 entraban bien en sus campos; el ID real del
+# ticket era «10MEX50DZD3» (la 3.ª letra de la tienda es D, no O/0): DZ03 y DZO3 daban «ID de Venta es inválido»,
+# DZD3 dio «El ticket ingresado es válido».
 rechazo_candidato: "no validó el ticket|ID de Venta es inv"
 formato_campos:
   id_venta: '\d{2}[A-Z]{3}\d{2}[A-Z]{3}\d'
