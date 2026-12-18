@@ -318,13 +318,38 @@ def usuario_presente(t: dict, minutos: int = 5) -> bool:
     return any(v and v > limite for v in (t.get("usuario_presente"), t.get("creado")))
 
 
+def operadores(conn) -> list:
+    """Quienes resuelven los códigos de seguridad en lugar del cliente (tabla operadores). Vacío = el cliente."""
+    try:
+        return [f["user_id"] for f in conn.execute("select user_id from operadores").fetchall()]
+    except Exception:
+        return []
+
+
+def a_quien_avisar(conn, t: dict) -> tuple[list, bool]:
+    """(usuarios a los que se avisa del código, ¿lo resuelve un operador?). El cliente no hace nada si hay operador."""
+    ops = operadores(conn)
+    if ops and t.get("user_id") not in ops:
+        return ops, True
+    return [t.get("user_id")], False
+
+
 def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: float = 2.0):
     """
     Devuelve la función que el motor llama cuando un portal muestra un código de seguridad:
-    sube la imagen, marca el ticket para que la app se la muestre al usuario y espera su respuesta.
-    La resuelve una PERSONA; el bot nunca intenta leerla.
+    sube la imagen, marca el ticket para que la app se la muestre a quien lo resuelve y espera su respuesta.
+    La resuelve una PERSONA (el operador si hay; si no, el dueño del ticket); el bot nunca intenta leerla.
     """
-    presente = usuario_presente(t)
+    destinatarios, por_operador = a_quien_avisar(conn, t)
+    if por_operador:
+        # Que el cliente acabe de subir el ticket no cuenta: solo cuenta que el operador tocó «Resolver»
+        presente = usuario_presente({"usuario_presente": t.get("usuario_presente")})
+    else:
+        presente = usuario_presente(t)
+
+    def avisar(titulo: str, cuerpo: str, accion: str) -> None:
+        for uid in destinatarios:
+            avisos.avisar_usuario(conn, uid, titulo, cuerpo, t["id"], accion=accion)
 
     vuelta = [0]
 
@@ -337,9 +362,8 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             if vuelta[0] == 0:
                 vuelta[0] = -1   # un solo aviso por intento
-                avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre} necesita tu código",
-                                      "Toca aquí y escribe el código de seguridad para terminar la factura.",
-                                      t["id"], accion="resolver")
+                avisar(f"{nombre} necesita un código" if por_operador else f"{nombre} necesita tu código",
+                       "Toca aquí y escribe el código de seguridad para terminar la factura.", "resolver")
             return None
         vuelta[0] += 1   # nombre distinto en cada imagen: el teléfono no muestra una vieja de su caché
         base = f"tickets/{t['user_id']}/captcha/{t['id']}_{vuelta[0]}"
@@ -355,8 +379,7 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
                      (ruta, ruta_audio, json.dumps(opciones or {}),
                       aviso or "escribe el código que aparece en la imagen", t["id"]))
         if vuelta[0] == 1:   # la app pudo quedar en segundo plano: aviso con el primer código del intento
-            avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre}: escribe el código",
-                                  f"Tienes {espera_max // 60} minutos.", t["id"], accion="codigo")
+            avisar(f"{nombre}: escribe el código", f"Tienes {espera_max // 60} minutos.", "codigo")
         limite = time.time() + espera_max
         accion = None
         try:

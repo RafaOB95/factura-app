@@ -156,10 +156,15 @@ def relevo_captcha(puente: Path, t: dict, alto) -> None:
                              captcha_accion = null, captcha_opciones = '{"otra": false, "audio": false}'::jsonb,
                              mensaje = %s where id = %s""",
                           (ruta, aviso or "escribe el código de la imagen para continuar con tu factura", t["id"]))
-                from . import avisos   # al dueño del ticket, en su celular (además del aviso de sistema)
-                avisos.avisar_usuario(c, t["user_id"], "Necesitamos tu código",
-                                      f"Para facturar {t['datos'].get('comercio') or 'tu ticket'}: toca aquí y "
-                                      "escribe el código de la imagen (tienes 10 minutos).", t["id"], accion="codigo")
+                from . import avisos   # al operador (si hay) o al dueño del ticket, además del aviso de sistema
+                try:
+                    ops = [f["user_id"] for f in c.execute("select user_id from operadores").fetchall()]
+                except Exception:
+                    ops = []
+                for uid in (ops if ops and t["user_id"] not in ops else [t["user_id"]]):
+                    avisos.avisar_usuario(c, uid, "Necesitamos un código",
+                                          f"Para facturar {t['datos'].get('comercio') or 'un ticket'}: toca aquí y "
+                                          "escribe el código de la imagen (tienes 10 minutos).", t["id"], accion="codigo")
                 avisar("El doctor necesita un código",
                        f"Para arreglar {t['datos'].get('comercio') or 'este portal'}: abre la app y escribe el código "
                        "de la imagen (tienes 10 minutos).", APP_URL, "high")
