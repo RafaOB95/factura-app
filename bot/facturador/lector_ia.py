@@ -173,3 +173,59 @@ def releer(foto, campos: dict[str, str], motivo: str, correr=subprocess.run) -> 
             raise RuntimeError(str(res.get("result"))[:300])
         salida = res.get("structured_output") or json.loads(res.get("result") or "{}")
     return {k: re.sub(r"\s+", "", str(v)) for k, v in salida.items() if k in campos and str(v or "").strip()}
+
+
+def responder_pregunta(foto, motivo: str, campos: list[dict], datos: dict, captura: bytes | None = None) -> dict:
+    """
+    El portal pide un dato que la receta no tenía mapeado. En vez de preguntarle al cliente, la IA mira la foto
+    del ticket (y la captura del portal) y contesta cada campo. Devuelve {sel: valor} solo con lo que está seguro;
+    lo que no se puede saber queda fuera. Nunca inventa.
+    """
+    fotos = _lista(foto) + ([captura] if captura else [])
+    claves = {f"c{i}": c for i, c in enumerate(campos)}
+    esquema = {"type": "object", "properties": {k: {"type": "string"} for k in claves}}
+    conocidos = {k: v for k, v in (datos or {}).items()
+                 if k not in ("texto", "lineas", "escaner", "candidatos", "respuestas") and v not in (None, "", [], {})}
+    texto = ("Eres el asistente de una app que factura tickets en México. El portal del comercio pide estos datos "
+             f"(motivo: «{(motivo or '')[:300]}»):\n"
+             + "\n".join(f"- {k}: etiqueta «{c.get('etiqueta') or c.get('sel')}»"
+                         + (f", opciones: {c['opciones'][:60]}" if c.get("opciones") else "") for k, c in claves.items())
+             + f"\nDatos que ya leímos del ticket: {json.dumps(conocidos, ensure_ascii=False, default=str)[:3000]}\n"
+             "Las primeras imágenes son el ticket; la última (si hay más de una) es la pantalla del portal. "
+             "Contesta cada campo con el valor exacto que va en el portal: si hay opciones, copia una de ellas tal "
+             "cual. Si NO estás seguro, deja el campo vacío. No inventes.")
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        import anthropic
+        modelo = os.environ.get("AGENTE_MODELO", "claude-sonnet-5-5")
+        r = anthropic.Anthropic().messages.create(
+            model=modelo, max_tokens=400,
+            tools=[{"name": "respuesta", "description": "Valores para el portal", "input_schema": esquema}],
+            tool_choice={"type": "tool", "name": "respuesta"},
+            messages=[{"role": "user", "content": _imagenes(fotos) + [{"type": "text", "text": texto}]}])
+        from . import uso_ia
+        uso_ia.de_usage_api("pregunta", modelo, getattr(r, "usage", None))
+        salida = dict(next(b for b in r.content if getattr(b, "type", None) == "tool_use").input)
+    else:
+        from .cliente_pro import _binario
+        modelo = os.environ.get("AGENTE_MODELO_PRO", "sonnet")
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = _guardar(tmp, fotos)
+            cmd = [_binario(), "-p", "--output-format", "json", "--json-schema", json.dumps(esquema),
+                   "--model", modelo, "--permission-mode", "dontAsk", "--allowedTools", "Read", "--add-dir", tmp]
+            r = correr(cmd, input=f"{texto}\n\nImágenes: {ruta}", capture_output=True, text=True,
+                       timeout=180, cwd=tmp, env={k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"})
+        res = json.loads(r.stdout)
+        from . import uso_ia
+        uso_ia.de_claude_code("pregunta", modelo, res)
+        if res.get("is_error"):
+            raise RuntimeError(str(res.get("result"))[:300])
+        salida = res.get("structured_output") or json.loads(res.get("result") or "{}")
+    out = {}
+    for k, c in claves.items():
+        v = str(salida.get(k) or "").strip()
+        if not v:
+            continue
+        if c.get("opciones") and v not in [str(o) for o in c["opciones"]]:
+            continue   # una opción que no existe es un invento
+        out[c.get("sel") or c.get("etiqueta")] = v
+    return out
