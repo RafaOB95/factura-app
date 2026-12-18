@@ -29,7 +29,7 @@ def _res(estado, mensaje="", fase="preparar"):
 
 
 def test_variante_del_id_con_letra_o():
-    assert motor.variantes_formato("10MEX50DZ03", FORMATO) == ["10MEX50DZO3"]
+    assert motor.variantes_formato("10MEX50DZ03", FORMATO)[0] == "10MEX50DZO3"
 
 
 def test_id_bien_leido_no_genera_variantes():
@@ -126,3 +126,7 @@ def test_candidatos_del_doctor_se_prueban_primero(monkeypatch):
     r = motor.facturar_probando(receta, t, {})
     assert r.estado == "simulado" and usados[:3] == ["10MEX50DZO3", "10MEX50DZD3", "10MEX50DZQ3"]
     assert r.datos["campos_usados"] == {"id_venta": "10MEX50DZQ3"}
+
+
+def test_cero_puede_ser_d():
+    assert "10MEX50DZD3" in motor.variantes_formato("10MEX50DZ03", FORMATO, maximo=5)
