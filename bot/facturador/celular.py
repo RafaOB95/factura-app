@@ -27,7 +27,9 @@ DIR = Path(__file__).resolve().parent / "celular"
 # Texto de las páginas de bloqueo (y su firma en las cabeceras). Sin falsos positivos de palabras comunes.
 FIRMA_TEXTO = re.compile(r"web page blocked|attack id\s*:?\s*\d|attention required!?\s*\|?\s*cloudflare|"
                          r"access denied.{0,200}reference\s*#|request unsuccessful\. incapsula|"
-                         r"incapsula incident id|pardon our interruption", re.I | re.S)
+                         r"incapsula incident id|pardon our interruption|"
+                         r"verifying that you are not a robot|verify you are human|checking if the site connection is secure",
+                         re.I | re.S)
 FIRMA_TITULO = re.compile(r"^(attention required|access denied|just a moment\.\.\.|"
                           r"the url you requested has been blocked|web page blocked)", re.I)
 
@@ -39,7 +41,8 @@ def firma_antibot(texto: str = "", titulo: str = "", status: int | None = None, 
     fw = ("Cloudflare" if "cf-ray" in h or servidor == "cloudflare" else
           "Akamai" if "akamai" in servidor or "akamai-grn" in h else
           "Imperva" if "x-iinfo" in h or "incap" in h.get("set-cookie", "").lower() else
-          "FortiWeb" if re.search(r"attack id", texto or "", re.I) else None)
+          "FortiWeb" if re.search(r"attack id", texto or "", re.I) else
+          "hCaptcha" if re.search(r"hcaptcha|not a robot", texto or "", re.I) else None)
     pagina = bool(FIRMA_TEXTO.search(texto or "") or FIRMA_TITULO.search((titulo or "").strip()))
     if pagina:
         return fw or "firewall"
@@ -63,6 +66,8 @@ def sonda(url: str, intentos: int = 2, timeout_ms: int = 30000) -> str | None:
                     r = p.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
                     p.wait_for_timeout(2000)
                     texto = p.inner_text("body")[:4000] if p.query_selector("body") else ""
+                    if p.query_selector("iframe[src*='hcaptcha.com']"):   # reto de imágenes antes del formulario
+                        texto += "\nhcaptcha not a robot"
                     fw = firma_antibot(texto, p.title(), r.status if r else None, r.headers if r else None)
                 except Exception:
                     fw = None
