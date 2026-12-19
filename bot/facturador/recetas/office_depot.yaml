@@ -14,4 +14,21 @@ pasos:
   # «ITU NO DISPONIBLE… EN USO, INTENTE EN MEDIA HORA»: el portal reserva el ITU mientras valida, así que
   # reintentar de inmediato lo bloquea; no repetir el ticket antes de 30 min).
   - esperar: 10
-  - pendiente: "faltan los pasos 2 (datos fiscales) y 3 (descarga)"
+  # Verificado 2026-12-18 (sin emitir): en «Datos fiscales», al escribir el RFC y dar clic a la lupa («search») el portal
+  # autocompleta tipo de persona, régimen, uso CFDI, CP, nombre y correo (el RFC ya estaba registrado). Los campos de
+  # texto se vuelven a llenar por si el portal no los trae (llenar no toca lo que ya tiene el valor correcto).
+  # Régimen y uso son listas desplegables: no se vio cómo se eligen a mano con un RFC nuevo.
+  - llenar:
+      "label=RFC": "{perfil.rfc}"
+  - clic: "texto=search"
+  - esperar: 4
+  - llenar:
+      "label=Código postal": "{perfil.cp}"
+      "label=Nombre completo o Razón social": "{perfil.nombre}"
+      "label=Correo electrónico": "{perfil.correo}"
+emitir:
+  # Botón «Facturar» (type=submit, se habilita al completar el formulario). Nunca se pulsó en las pruebas.
+  - clic: "texto=Facturar"
+  - esperar: 10
+  # La pantalla 3 («Tu factura») no se pudo ver sin emitir: descargar_auto busca XML/PDF y no falla si no hay.
+  - descargar_auto: {}
