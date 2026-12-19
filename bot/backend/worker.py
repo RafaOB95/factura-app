@@ -813,29 +813,10 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
 
 # El portal tuvo una falla pasajera o pide esperar: no es un rechazo, se reintenta solo más tarde
-FALLA_PASAJERA = re.compile(r"ha ocurrido un error|error (interno|inesperado|al procesar)|intent[ea](lo)? (de nuevo |nuevamente )?"
-                            r"(m[aá]s tarde|en (media|una) hora|en unos minutos)|en uso|no disponible|security violation|"
+FALLA_PASAJERA = re.compile(r"ha ocurrido un error|error (interno|inesperado|al procesar)|intent[ea]r?(lo)? (de nuevo |nuevamente )?"
+                            r"(m[aá]s tarde|en (media|una) hora|en unos minutos)|en uso|siendo utilizado|"
+                            r"no disponible|security violation|"
                             r"servicio no disponible|temporalmente|timeout|tiempo de espera", re.I)
-ESPERAS_PORTAL = [30 * 60, 2 * 3600, 8 * 3600, 24 * 3600]
-
-
-def reintento_por_falla_del_portal(conn, t, worker, res, captura):
-    """Si el portal falló por su lado («ha ocurrido un error», «intente en media hora»), el ticket se reintenta
-    solo con esperas crecientes (30 min, 2 h, 8 h, 24 h) en vez de quedarse rechazado esperando a una persona."""
-    if not FALLA_PASAJERA.search(res.mensaje or ""):
-        return None
-    n = int((t["datos"] or {}).get("reintentos_portal") or 0)
-    if n >= len(ESPERAS_PORTAL):
-        return None
-    conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_portal', %s::int) where id = %s",
-                 (n + 1, t["id"]))
-    return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=ESPERAS_PORTAL[n])
-
-
-# El portal tuvo una falla pasajera o pide esperar: no es un rechazo, se reintenta solo más tarde
-FALLA_PASAJERA = re.compile(r"ha ocurrido un error|error (interno|inesperado|al procesar)|intent[ea](lo)? (de nuevo |nuevamente )?"
-                            r"(m[aá]s tarde|en (media|una) hora|en unos minutos)|en uso|no disponible|security violation|"
-                            r"servicio no disponible|temporalmente", re.I)
 ESPERAS_PORTAL = [30 * 60, 2 * 3600, 8 * 3600, 24 * 3600]
 
 
