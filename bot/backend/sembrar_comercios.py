@@ -55,14 +55,23 @@ def sembrar(conn) -> int:
 
 
 def agregar_nuevos(conn) -> int:
-    """Solo da de alta los comercios del catálogo que aún no existen (no toca los que ya están).
+    """Da de alta los comercios del catálogo que aún no existen y le pone su receta a los que existían sin ella.
     Así una receta nueva que llega por un PR (p. ej. del doctor) funciona sin tocar la base a mano."""
     datos = yaml.safe_load((RAIZ / "facturador" / "comercios.yaml").read_text(encoding="utf-8"))
     n = 0
     for clave, c in datos.items():
         r = conn.execute(
             """insert into comercios (clave, nombre, rfcs, alias, receta, modo, variables, plazo, nota, dominio)
-               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) on conflict (clave) do nothing""",
+               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               on conflict (clave) do update set
+                 -- Un comercio que ya existía sin receta (lo dio de alta la sonda o el agente) recibe la que llegó
+                 -- por un PR; lo demás que ya tenga en la base no se toca
+                 receta = coalesce(comercios.receta, excluded.receta),
+                 modo = case when comercios.receta is null and excluded.receta is not null
+                             and comercios.modo <> 'manual' then excluded.modo else comercios.modo end,
+                 rfcs = case when coalesce(cardinality(comercios.rfcs), 0) = 0 then excluded.rfcs else comercios.rfcs end,
+                 dominio = coalesce(comercios.dominio, excluded.dominio)
+               where comercios.receta is null and excluded.receta is not null""",
             (clave, c.get("nombre") or NOMBRES.get(clave, clave.replace("_", " ").title()),
              [r.upper() for r in c.get("rfc", [])], c.get("alias", []), c.get("receta"),
              c.get("modo", "manual"), json.dumps(c.get("variables", {})),
