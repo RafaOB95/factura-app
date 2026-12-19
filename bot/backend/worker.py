@@ -461,12 +461,16 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
                     print(f"[vivo] captura: {e}", flush=True)
                 n += 1
                 botones = info["botones"] + (["listo"] if time.time() - inicio > 20 else [])
-                estado(estado="activo", ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"), n=n, ruta=ruta, ancho=vp["width"],
-                       alto=vp["height"], caja=info["caja"], botones=botones, tipo=info["tipo"])
-                conn.execute("update tickets set captcha_pedido = now() where id = %s", (t["id"],))
+                # Un solo UPDATE con datos y captcha_pedido: así el aviso en vivo a la app trae los dos juntos
+                conn.execute("update tickets set datos = jsonb_set(datos, '{vivo}', %s::jsonb), captcha_pedido = now() "
+                             "where id = %s", (json.dumps(dict(estado="activo", ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                                    n=n, ruta=ruta, ancho=vp["width"], alto=vp["height"],
+                                                    caja=info["caja"], botones=botones, tipo=info["tipo"]),
+                                               ensure_ascii=False), t["id"]))
                 fila = conn.execute("""update tickets x set vivo_eventos = '[]'::jsonb from
                                        (select id, vivo_eventos from tickets where id = %s for update) v
-                                       where x.id = v.id returning v.vivo_eventos""", (t["id"],)).fetchone()
+                                       where x.id = v.id and jsonb_array_length(v.vivo_eventos) > 0
+                                       returning v.vivo_eventos""", (t["id"],)).fetchone()
                 for ev in (fila or {}).get("vivo_eventos") or []:
                     try:
                         fin = V.aplicar(page, ev)
