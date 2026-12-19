@@ -1345,6 +1345,54 @@ def revisar_atorados(conn, limite: int = 1) -> None:
         print(f"[doctor] barrido: {str(t['id'])[:8]} ({t['estado']})", flush=True)
 
 
+def vigia(conn) -> None:
+    """Revisión continua de lo que se puede quedar atorado SIN dueño (cada vuelta del latido, ~1 min):
+    1) listo para facturar con perfil «facturar sin confirmar» → se autoriza solo (nunca espera un toque);
+    2) el doctor ya agotó sus revisiones y no hay cierre → un aviso al operador (una vez) con el motivo;
+    3) espera a una persona (verificación/código o portal antibot) desde hace >2 h → se le vuelve a avisar
+       al operador, máximo cada 12 h."""
+    n = conn.execute("""update tickets t set autorizado_en = now(), estado = 'en_cola', proximo_intento = now(),
+                          mensaje = 'facturando'
+                        from perfiles_fiscales p
+                        where p.id = t.perfil_id and p.emitir_sin_confirmar and t.estado = 'listo'
+                          and t.autorizado_en is null returning t.id""").fetchall()
+    for f in n:
+        print(f"[vigía] {str(f['id'])[:8]}: listo + facturar sin confirmar → se autoriza solo", flush=True)
+    ops = operadores(conn)
+    if not ops:
+        return
+    filas = conn.execute("""select t.id, t.estado, t.mensaje, t.datos->>'comercio' comercio, t.falta_codigo,
+              (t.datos ? 'en_celular') celular,
+              (select count(*) from doctor_sesiones d where d.ticket_id = t.id) sesiones,
+              (select bool_or(d.estado = 'corriendo') from doctor_sesiones d where d.ticket_id = t.id) corriendo,
+              t.datos->>'aviso_operador' aviso
+            from tickets t
+            where t.estado in ('rechazado', 'manual', 'error', 'requiere_usuario')
+              and not (t.datos ? 'sin_factura') and t.actualizado > now() - interval '14 days'""").fetchall()
+    for t in filas:
+        nombre = t["comercio"] or "Un ticket"
+        espera_persona = t["falta_codigo"] or t["celular"]
+        if espera_persona:
+            ultimo = conn.execute("select %s::timestamptz < now() - interval '12 hours' as viejo",
+                                  (t["aviso"] or "1970-01-01",)).fetchone()["viejo"]
+            atorado_2h = conn.execute("select actualizado < now() - interval '2 hours' v from tickets where id = %s",
+                                      (t["id"],)).fetchone()["v"]
+            if not (ultimo and atorado_2h):
+                continue
+            titulo, cuerpo = (f"{nombre}: sigue esperando", "Ábrelo en la app: el portal necesita a una persona "
+                              "(verificación o portal que bloquea bots).")
+        elif t["sesiones"] >= doctor.MAX_POR_TICKET and not t["corriendo"] and not t["aviso"]:
+            titulo, cuerpo = (f"{nombre}: sin solución automática",
+                              f"El doctor lo revisó {t['sesiones']} veces y no pudo. Último estado: {(t['mensaje'] or '')[:150]}")
+        else:
+            continue
+        for uid in ops:
+            avisos.avisar_usuario(conn, uid, titulo, cuerpo, t["id"], accion="abrir", urgente=False)
+        conn.execute("update tickets set datos = datos || jsonb_build_object('aviso_operador', now()::text) "
+                     "where id = %s", (t["id"],))
+        print(f"[vigía] aviso al operador: {str(t['id'])[:8]} {titulo}", flush=True)
+
+
 def asegurar_llaves_avisos(conn) -> None:
     """Si faltan las llaves de los avisos, se crean; si no se puede, el motivo queda en app_config
     ('avisos_error') para verlo sin entrar al servidor."""
@@ -1385,6 +1433,10 @@ def latido() -> None:
                 revisar_atorados(conn)
             except Exception as e:
                 print(f"[doctor] barrido: {e}", flush=True)
+            try:   # nadie se queda esperando sin saberlo
+                vigia(conn)
+            except Exception as e:
+                print(f"[vigía] {e}", flush=True)
             try:   # fotos de tickets atorados, para revisarlas desde la base en caso de duda
                 from .almacen import desde_entorno
                 from .revision import copiar_pendientes
