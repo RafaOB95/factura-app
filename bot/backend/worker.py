@@ -447,16 +447,28 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
         avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {espera_max // 60} min).",
                "codigo")
         vp = page.viewport_size or {"width": 1280, "height": 800}
-        limite, inicio, n = time.time() + espera_max, time.time(), 0
+        limite, inicio, n, vuelta = time.time() + espera_max, time.time(), 0, 0
         try:
             while time.time() < limite:
-                info = V.detectar(page)
-                if not info:
-                    estado(estado="resuelto")
-                    conn.execute("update tickets set falta_codigo = false where id = %s", (t["id"],))
-                    return True
+                # Revisar si ya pasó cuesta (recorre los marcos): cada 3 vueltas, o justo después de un toque
+                if vuelta % 3 == 0:
+                    nueva = V.detectar(page)
+                    if not nueva:
+                        estado(estado="resuelto")
+                        conn.execute("update tickets set falta_codigo = false where id = %s", (t["id"],))
+                        return True
+                    info = nueva
+                vuelta += 1
+                # Solo la zona del captcha (con margen): pesa menos, llega más rápido y se ve grande en el celular
+                cj = info["caja"]
+                m = 40
+                x0, y0 = max(0, cj["x"] - m), max(0, cj["y"] - m)
+                x1, y1 = min(vp["width"], cj["x"] + cj["width"] + m), min(vp["height"], cj["y"] + cj["height"] + m)
+                if x1 - x0 < 200 or y1 - y0 < 150:
+                    x0, y0, x1, y1 = 0, 0, vp["width"], vp["height"]
+                recorte = {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}
                 try:
-                    almacen.subir(ruta, page.screenshot(type="jpeg", quality=60), "image/jpeg")
+                    almacen.subir(ruta, page.screenshot(type="jpeg", quality=70, clip=recorte), "image/jpeg")
                 except Exception as e:
                     print(f"[vivo] captura: {e}", flush=True)
                 n += 1
@@ -464,28 +476,40 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
                 # Un solo UPDATE con datos y captcha_pedido: así el aviso en vivo a la app trae los dos juntos
                 conn.execute("update tickets set datos = jsonb_set(datos, '{vivo}', %s::jsonb), captcha_pedido = now() "
                              "where id = %s", (json.dumps(dict(estado="activo", ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                                    n=n, ruta=ruta, ancho=vp["width"], alto=vp["height"],
-                                                    caja=info["caja"], botones=botones, tipo=info["tipo"]),
+                                                    n=n, ruta=ruta, ancho=recorte["width"], alto=recorte["height"],
+                                                    x0=x0, y0=y0, caja=info["caja"], botones=botones, tipo=info["tipo"]),
                                                ensure_ascii=False), t["id"]))
-                fila = conn.execute("""update tickets x set vivo_eventos = '[]'::jsonb from
-                                       (select id, vivo_eventos from tickets where id = %s for update) v
-                                       where x.id = v.id and jsonb_array_length(v.vivo_eventos) > 0
-                                       returning v.vivo_eventos""", (t["id"],)).fetchone()
-                for ev in (fila or {}).get("vivo_eventos") or []:
-                    try:
-                        fin = V.aplicar(page, ev)
-                    except Exception as e:
-                        print(f"[vivo] evento {ev.get('tipo')}: {e}", flush=True)
-                        continue
-                    if fin == "no_se_puede":
-                        estado(estado="sin_resolver")
-                        return False
-                    if fin == "listo":
-                        page.wait_for_timeout(1500)
-                        if not V.detectar(page):
-                            estado(estado="resuelto")
-                            return True
-                time.sleep(cada)
+                hubo = False
+                for _ in range(6):   # ~0.6 s esperando toques; en cuanto llega uno se aplica y se manda cuadro nuevo
+                    fila = conn.execute("""update tickets x set vivo_eventos = '[]'::jsonb from
+                                           (select id, vivo_eventos from tickets where id = %s for update) v
+                                           where x.id = v.id and jsonb_array_length(v.vivo_eventos) > 0
+                                           returning v.vivo_eventos""", (t["id"],)).fetchone()
+                    evs = (fila or {}).get("vivo_eventos") or []
+                    for ev in evs:
+                        if ev.get("tipo") in ("clic", "arrastrar"):   # de la imagen recortada a la pantalla del bot
+                            for kx, ky in (("x", "y"), ("x2", "y2")):
+                                if kx in ev:
+                                    ev[kx], ev[ky] = float(ev[kx]) + x0, float(ev[ky]) + y0
+                        try:
+                            fin = V.aplicar(page, ev)
+                        except Exception as e:
+                            print(f"[vivo] evento {ev.get('tipo')}: {e}", flush=True)
+                            continue
+                        if fin == "no_se_puede":
+                            estado(estado="sin_resolver")
+                            return False
+                        if fin == "listo":
+                            page.wait_for_timeout(1500)
+                            if not V.detectar(page):
+                                estado(estado="resuelto")
+                                return True
+                    if evs:
+                        hubo = True
+                        page.wait_for_timeout(400)   # que la página reaccione antes de la foto
+                        vuelta = 0                  # y revisar enseguida si ya pasó
+                        break
+                    time.sleep(0.1)
             estado(estado="vencido")
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             return False
