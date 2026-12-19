@@ -686,6 +686,15 @@ async function eventoVivo(t, ev) {
   return !!r.data;
 }
 
+// Punto donde tocaste, para que se vea al instante aunque la pantalla del portal tarde un momento
+function marcaToque(e) {
+  const m = $("vivoMarco"); if (!m) return;
+  const r = m.getBoundingClientRect(), p = document.createElement("span");
+  p.style.cssText = `position:absolute;left:${e.clientX - r.left + m.scrollLeft - 12}px;top:${e.clientY - r.top + m.scrollTop - 12}px;`
+    + "width:24px;height:24px;border-radius:50%;background:rgba(46,107,94,.45);border:2px solid #2e6b5e;pointer-events:none";
+  m.style.position = "relative"; m.appendChild(p); setTimeout(() => p.remove(), 1500);
+}
+
 function iniciarVivo(t) {
   clearInterval(vivoReloj); vivoN = -1;
   const img = $("imgVivo"); if (!img) return;
@@ -698,6 +707,7 @@ function iniciarVivo(t) {
     if (!ini) return; const fin = aBot(e), lejos = Math.hypot(e.clientX - ini.cx, e.clientY - ini.cy) > 15;
     eventoVivo(t, lejos ? { tipo: "arrastrar", x: ini.x, y: ini.y, x2: fin.x, y2: fin.y } : { tipo: "clic", x: fin.x, y: fin.y });
     if ($("vivoEstado")) $("vivoEstado").textContent = "Enviado al portal…";
+    marcaToque(e);
     ini = null;
   });
   const vuelta = async () => {
@@ -710,17 +720,17 @@ function iniciarVivo(t) {
     if (data.datos.vivo.n !== vivoN) {
       vivoN = data.datos.vivo.n;
       const u = await urlFirmada(data.datos.vivo.ruta, { cache: false });
-      if (u && $("imgVivo")) $("imgVivo").src = u + "&n=" + vivoN;
+      if (u && $("imgVivo")) { const pre = new Image(); pre.onload = () => { if ($("imgVivo")) $("imgVivo").src = pre.src; }; pre.src = u + "&n=" + vivoN; }
       if ($("vivoEstado")) $("vivoEstado").textContent = "En vivo · toca la pantalla como si estuvieras en el portal";
     }
     if (vivoZoom && $("vivoMarco") && !$("vivoMarco").dataset.centrado) {
       const v = data.datos.vivo, m = $("vivoMarco"), im = $("imgVivo"), k = im.clientWidth / v.ancho;
-      m.scrollLeft = (v.caja.x + v.caja.width / 2) * k - m.clientWidth / 2;
-      m.scrollTop = (v.caja.y + v.caja.height / 2) * k - m.clientHeight / 2;
+      m.scrollLeft = (v.caja.x - (v.x0 || 0) + v.caja.width / 2) * k - m.clientWidth / 2;
+      m.scrollTop = (v.caja.y - (v.y0 || 0) + v.caja.height / 2) * k - m.clientHeight / 2;
       m.dataset.centrado = "1";
     }
   };
-  vuelta(); vivoReloj = setInterval(vuelta, 1000);
+  vuelta(); vivoReloj = setInterval(vuelta, 400);
 }
 
 /* ------------------------------------------------------------------ foto: se reduce antes de subir */
