@@ -632,6 +632,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             return terminar(conn, t, worker, "manual", "comercio sin receta todavía")
         if c and t["comercio_clave"] != c["clave"]:
             conn.execute("update tickets set comercio_clave = %s where id = %s", (c["clave"], t["id"]))
+        if (c and not c.get("receta_json") and not c["receta"] and usar_agente
+                and c["modo"] not in ("manual", "celular")):
+            c = None   # registrado pero todavía sin receta: lo intenta el agente (y aprende), no se queda en manual
         if c and not c.get("receta_json") and (c["modo"] == "manual" or not c["receta"]):
             return terminar(conn, t, worker, "manual",
                             c["nota"] or "este comercio no tiene facturación automática")
