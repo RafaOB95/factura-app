@@ -13,12 +13,33 @@ pasos:
   # Datos fiscales: el régimen y el uso de CFDI se cargan al salir del campo RFC
   - llenar: {"name=rfc": "{perfil.rfc}"}
   - esperar: 2
+  # Verificado el 2026-12-18: a veces la carga de régimen/uso de CFDI falla con 403 «Security violation» y los menús
+  # se quedan en «Captura primero RFC...». Se borra y se vuelve a escribir el RFC (hasta 3 veces) para que los pida de nuevo.
+  - llenar: {"name=rfc": ""}
+    si_texto: "Captura primero RFC"
+  - llenar: {"name=rfc": "{perfil.rfc}"}
+    si_texto: "Captura primero RFC"
+  - esperar: 3
+    si_texto: "Captura primero RFC"
+  - llenar: {"name=rfc": ""}
+    si_texto: "Captura primero RFC"
+  - llenar: {"name=rfc": "{perfil.rfc}"}
+    si_texto: "Captura primero RFC"
+  - esperar: 4
+    si_texto: "Captura primero RFC"
   - llenar:
       "name=razon_social": "{perfil.nombre}"
       "name=codigo_postal": "{perfil.cp}"
   - seleccionar:
       "name=regimenFiscal": "{perfil.regimen}"
-      "xpath=//*[normalize-space(text())='Uso CFDI*']/following::select[1]": "{perfil.uso_cfdi}"
+      # Verificado el 2026-12-18: el único select de "Datos Adicionales" es el Uso CFDI (opciones con value G03, etc.);
+      # el xpath por texto "Uso CFDI*" ya no encontraba la opción.
+      "#datos_adicionales select": "{perfil.uso_cfdi}"
+
+  # El aviso de error 403 (#ajaxError) queda abierto y tapa los botones: se cierra si apareció
+  - clic: "#ajaxError button:has-text('Cerrar')"
+    opcional: true
+  - esperar: 1
 
   # Referencia = número de recibo SIN diagonal (no el código de facturación impreso)
   - llenar:
