@@ -3,6 +3,9 @@ nombre: office_depot
 estado: borrador
 pasos:
   - ir: https://facturacion.officedepot.com.mx/#/invoices
+  # Verificado en el portal 2026-12-18: un aviso de bienvenida («Omitir») tapa el formulario y el clic agotaba el tiempo.
+  - clic: "texto=Omitir"
+    opcional: true
   - llenar:
       "label=Número de ticket (ITU)": "{ticket.folio}"
       "label=Monto": "{ticket.total|monto2}"
