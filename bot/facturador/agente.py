@@ -517,7 +517,8 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                         pedir_captcha=None, log=print,
                         autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
                         preguntar=None, respuestas: dict | None = None, guardar_perfil=None,
-                        verificado: bool = False, pista: str | None = None) -> tuple[Resultado, dict | None, str | None]:
+                        verificado: bool = False, pista: str | None = None,
+                        vivo=None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -543,6 +544,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         ag.ctx["_preguntar"], ag.ctx["_respuestas"] = preguntar, dict(respuestas or {})
         ag.ctx["_guardar_perfil"] = guardar_perfil
         ag.ctx["_verificado"] = verificado
+        ag.ctx["_vivo"] = vivo
         ag.pista = pista   # receta que falló / intentos anteriores: para no repetir lo mismo
         motor.escuchar_dialogos(page, ag.ctx)
         try:

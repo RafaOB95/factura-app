@@ -140,7 +140,9 @@ def bloqueo_de_firewall(t: dict, c: dict | None) -> tuple[str | None, str | None
     if not url or not str(url).startswith("http"):
         return None, None
     try:
-        return celular.sonda(url), url
+        fw = celular.sonda(url)
+        # Un reto «humano» (hCaptcha, «verifying you are not a robot»…) no manda al celular: se resuelve en vivo
+        return (None if fw == "hCaptcha" else fw), url
     except Exception as e:
         print(f"[celular] la sonda falló: {type(e).__name__}: {str(e)[:200]}", flush=True)
         return None, url
@@ -412,6 +414,83 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
     return pedir
 
 
+def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.0):
+    """
+    Verificación en vivo (cualquier captcha «humano»): el bot se pausa con el navegador abierto, sube cada segundo
+    una foto de su pantalla y aplica en la página los toques/teclas que la persona hace en la app
+    (tickets.vivo_eventos, vía la función enviar_evento_vivo). Cuando la página deja de pedir verificación, sigue.
+    Si nadie está en la app: un aviso al operador y el ticket espera (falta_codigo → «Resolver»).
+    """
+    from facturador import vivo as V
+    destinatarios, por_operador = a_quien_avisar(conn, t)
+    presente = usuario_presente({"usuario_presente": t.get("usuario_presente")} if por_operador else t)
+    nombre = (t.get("datos") or {}).get("comercio") or "El portal"
+
+    def avisar(titulo, cuerpo, accion):
+        for uid in destinatarios:
+            avisos.avisar_usuario(conn, uid, titulo, cuerpo, t["id"], accion=accion)
+
+    def estado(**v):
+        conn.execute("update tickets set datos = jsonb_set(datos, '{vivo}', %s::jsonb) where id = %s",
+                     (json.dumps(v, ensure_ascii=False, default=str), t["id"]))
+
+    def resolver(page, info: dict) -> bool:
+        if not presente:
+            conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
+            estado(estado="pendiente", tipo=info.get("tipo"))
+            avisar(f"{nombre} necesita una verificación", "Toca aquí y resuélvela en la app para terminar la factura.",
+                   "resolver")
+            return False
+        ruta = f"tickets/{t['user_id']}/captcha/{t['id']}_vivo.jpg"
+        conn.execute("update tickets set vivo_eventos = '[]'::jsonb, captcha_pedido = now(), captcha_path = %s, "
+                     "mensaje = 'resuelve la verificación del portal' where id = %s", (ruta, t["id"]))
+        avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {espera_max // 60} min).",
+               "codigo")
+        vp = page.viewport_size or {"width": 1280, "height": 800}
+        limite, inicio, n = time.time() + espera_max, time.time(), 0
+        try:
+            while time.time() < limite:
+                info = V.detectar(page)
+                if not info:
+                    estado(estado="resuelto")
+                    conn.execute("update tickets set falta_codigo = false where id = %s", (t["id"],))
+                    return True
+                try:
+                    almacen.subir(ruta, page.screenshot(type="jpeg", quality=60), "image/jpeg")
+                except Exception as e:
+                    print(f"[vivo] captura: {e}", flush=True)
+                n += 1
+                botones = info["botones"] + (["listo"] if time.time() - inicio > 20 else [])
+                estado(estado="activo", ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"), n=n, ruta=ruta, ancho=vp["width"],
+                       alto=vp["height"], caja=info["caja"], botones=botones, tipo=info["tipo"])
+                conn.execute("update tickets set captcha_pedido = now() where id = %s", (t["id"],))
+                fila = conn.execute("""update tickets x set vivo_eventos = '[]'::jsonb from
+                                       (select id, vivo_eventos from tickets where id = %s for update) v
+                                       where x.id = v.id returning v.vivo_eventos""", (t["id"],)).fetchone()
+                for ev in (fila or {}).get("vivo_eventos") or []:
+                    try:
+                        fin = V.aplicar(page, ev)
+                    except Exception as e:
+                        print(f"[vivo] evento {ev.get('tipo')}: {e}", flush=True)
+                        continue
+                    if fin == "no_se_puede":
+                        estado(estado="sin_resolver")
+                        return False
+                    if fin == "listo":
+                        page.wait_for_timeout(1500)
+                        if not V.detectar(page):
+                            estado(estado="resuelto")
+                            return True
+                time.sleep(cada)
+            estado(estado="vencido")
+            conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
+            return False
+        finally:
+            conn.execute("update tickets set captcha_pedido = null, vivo_eventos = '[]'::jsonb where id = %s",
+                         (t["id"],))
+    return resolver
+
+
 # Etiquetas del portal que ya sabemos contestar con los datos del ticket
 CAMPOS_CONOCIDOS = [
     (r"ticket|folio|n[uú]m(ero)?\.?\s*(de\s*)?(ticket|venta|operaci)|transacci", ("folio", "folio_largo", "ticket")),
@@ -569,6 +648,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             return pasar_a_celular(conn, t, worker, c, p)
         aprendida = (c or {}).get("receta_json")
         pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
+        vivo = vivo_factory(conn, almacen, t)
         preguntar = preguntar_factory(conn, almacen, t)
         respuestas = t["datos"].get("respuestas") or {}
 
@@ -602,7 +682,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                  (t["id"],))
                 res, receta_nueva, nombre = agente.facturar_con_agente(
                     cliente_ia(), t["datos"], p, emitir=emitiendo, salida=Path(tmp),
-                    receta_previa=aprendida, headless=headless, pedir_captcha=pedir,
+                    receta_previa=aprendida, headless=headless, pedir_captcha=pedir, vivo=vivo,
                     log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
                     paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
                     guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
@@ -630,7 +710,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     conn.execute("update tickets set datos = datos || '{\"intento_emitir\": true}'::jsonb where id = %s",
                                  (t["id"],))
                 res = motor.facturar_probando(receta, ticket, p, emitir=emitiendo, salida=Path(tmp),
-                                              headless=headless, variables=c["variables"], pedir_captcha=pedir,
+                                              headless=headless, variables=c["variables"], pedir_captcha=pedir, vivo=vivo,
                                               permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
                                               paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
                     guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
@@ -669,7 +749,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         return True
                     res, receta_nueva, nombre = agente.facturar_con_agente(
                         cliente_ia(), t["datos"], p, emitir=False, salida=Path(tmp), headless=headless,
-                        pedir_captcha=pedir, log=lambda m: print(f"[{worker}] {m}", flush=True),
+                        pedir_captcha=pedir, vivo=vivo, log=lambda m: print(f"[{worker}] {m}", flush=True),
                         autorizar=autorizar_rep if emitiendo else None,
                         paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
                         guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
