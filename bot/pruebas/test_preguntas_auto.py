@@ -18,3 +18,8 @@ def test_falla_pasajera():
     assert FALLA_PASAJERA.search("Este ticket está siendo utilizado en este momento. Intentar de nuevo en media hora")
     assert FALLA_PASAJERA.search("tiempo de espera agotado")
     assert not FALLA_PASAJERA.search("El ticket [123] no fue encontrado")
+
+
+def test_office_depot_media_hora():
+    from backend.worker import FALLA_PASAJERA
+    assert FALLA_PASAJERA.search("este ticket está siendo utilizado en este momento y pide intentar de nuevo en media hora")
