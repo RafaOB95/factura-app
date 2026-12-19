@@ -72,6 +72,16 @@ autopista_chamapa:    # Autopista La Venta – Chamapa (Grupo IDEAL). Firewall a
   modo: celular
   variables: {url: https://www.facturacioncha-vta.com.mx/}
 
+sede_cafe:            # Sede Café / Caferitmo (portal Arkios). Verificado 18/dic/2026: arkios.tax/sedecafe redirige a
+  # arkios.io/sedecafe/facturacion/ y muestra un hCaptcha («Verifying that you are not a robot») antes del formulario;
+  # el navegador del servidor no pasa. No se intenta saltar: se factura desde el celular del cliente (sin guion aún:
+  # la app le muestra los datos para copiar y abre el portal).
+  rfc: [CRI230830JJ7]
+  alias: [sede cafe, sedecafe, caferitmo]
+  dominio: arkios.tax
+  modo: celular
+  variables: {url: https://arkios.tax/sedecafe}
+
 parrot:               # Parrot Software: muchos restaurantes; se reconoce por el dominio del portal
   dominio: facturacion.parrot.rest
   receta: parrot
