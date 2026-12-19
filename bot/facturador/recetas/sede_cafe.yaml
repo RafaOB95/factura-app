@@ -1,0 +1,37 @@
+# Sede Café / Caferitmo (portal Arkios, arkios.tax/sedecafe -> arkios.io/sedecafe/facturacion/).
+#
+# Recorrido verificado el 18/dic/2026 hasta «Verifique sus Datos», SIN emitir:
+# - Pantalla 1: campo #id «Cuenta» (la «Cuenta» del ticket, ej. 7XNQ2SYFHK6). «Siguiente» es un <div>, no un
+#   <button> (por eso el agente decía que el botón no respondía): se pulsa por su texto.
+# - Pantalla 2: «Cuenta Encontrada» (ID, Fecha, Total) + campo #rfc y otro «Siguiente».
+# - Pantalla 3: razón social, CP, correo y forma de pago ya vienen precargados; régimen (#regfis_cli) y uso
+#   (#UsoCFDI_fac) son <select> con el código del SAT como valor. El botón final es el <div> «Generar Facturar».
+# - A veces el portal muestra antes un hCaptcha («Verifying that you are not a robot»); en otra corrida no salió.
+# SIN VERIFICAR: la pantalla posterior a «Generar Facturar».
+nombre: sede_cafe
+estado: borrador
+variables:
+  url: https://arkios.tax/sedecafe
+pasos:
+  - ir: "{url}"
+  - esperar: 2
+  - llenar:
+      "#id": "{ticket.cuenta}"
+  - clic: "texto=Siguiente"
+  - esperar_texto: ["Cuenta Encontrada"]
+  - verificar_total: true
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+  - clic: "texto=Siguiente"
+  - esperar_texto: ["Verifique sus Datos"]
+  - llenar:
+      "name=razon_cli": "{perfil.nombre}"
+      "name=dir_cp_cli": "{perfil.cp}"
+      "name=correo_cli": "{perfil.correo}"
+  - seleccionar:
+      "#regfis_cli": "{perfil.regimen}"
+      "#UsoCFDI_fac": "{perfil.uso_cfdi}"
+emitir:
+  - clic: "texto=Generar Facturar"
+  - esperar: 5
+  - descargar_auto: {}

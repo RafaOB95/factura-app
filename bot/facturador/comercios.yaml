@@ -74,12 +74,14 @@ autopista_chamapa:    # Autopista La Venta – Chamapa (Grupo IDEAL). Firewall a
 
 sede_cafe:            # Sede Café / Caferitmo (portal Arkios). Verificado 18/dic/2026: arkios.tax/sedecafe redirige a
   # arkios.io/sedecafe/facturacion/ y muestra un hCaptcha («Verifying that you are not a robot») antes del formulario;
-  # el navegador del servidor no pasa. No se intenta saltar: se factura desde el celular del cliente (sin guion aún:
-  # la app le muestra los datos para copiar y abre el portal).
+  # a veces el navegador del servidor no pasa. 18/dic/2026 (2.ª corrida) el formulario sí cargó sin captcha y se
+  # recorrió completo hasta antes de emitir: receta sede_cafe (el «Siguiente» es un <div>). Si sale hCaptcha, el
+  # motor lo trata como captcha de humano.
   rfc: [CRI230830JJ7]
   alias: [sede cafe, sedecafe, caferitmo]
   dominio: arkios.tax
-  modo: celular
+  receta: sede_cafe
+  modo: auto
   variables: {url: https://arkios.tax/sedecafe}
 
 parrot:               # Parrot Software: muchos restaurantes; se reconoce por el dominio del portal
