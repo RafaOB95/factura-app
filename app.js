@@ -747,7 +747,7 @@ async function reducir(file, area = 6e6, calidad = 0.85) {
 // Portales con firewall anti-bots (Autopista Chamapa, La Comer, Farmacias Guadalajara…) rechazan al servidor pero
 // abren normal en el navegador de una persona. El bot deja el ticket en datos.en_celular: la app abre el portal en un
 // navegador DENTRO de la app (plugin InAppBrowser), lo llena con el guion y el cliente toca «Facturar».
-const OCULTOS = ["en_celular", "escaner", "intentos_ia", "revision_pedida", "doctor_sesion", "nota_portal",
+const OCULTOS = ["aviso_operador", "reintentos_portal", "doctor_pr", "doctor_reintentado", "intento_emitir", "corregido_por_doctor", "doctor_pedido", "en_celular", "escaner", "intentos_ia", "revision_pedida", "doctor_sesion", "nota_portal",
                  "facturado_en", "facturado_como", "facturado_por", "foto_nitidez", "respuestas", "adjuntos"];
 const enCelular = t => !!t.datos?.en_celular && ["requiere_usuario", "manual", "error"].includes(t.estado);
 
