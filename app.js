@@ -1368,7 +1368,11 @@ async function alEntrar(session) {
       const antes = new Map(tickets.map(t => [t.id, t]));
       const nuevo = ev.new && ev.new.id ? ev.new : null;
       if (ev.eventType === "DELETE") tickets = tickets.filter(t => t.id !== ev.old?.id);
-      else if (nuevo && ev.eventType === "UPDATE" && antes.has(nuevo.id)) tickets = tickets.map(t => t.id === nuevo.id ? nuevo : t);
+      // Postgres no manda en el aviso las columnas grandes que no cambiaron (p. ej. «datos» cuando solo cambia
+      // captcha_pedido): llegan vacías o como «unchanged_toast». Se conserva lo que ya teníamos.
+      else if (nuevo && ev.eventType === "UPDATE" && antes.has(nuevo.id)) tickets = tickets.map(t => t.id !== nuevo.id ? t
+        : { ...t, ...Object.fromEntries(Object.entries(nuevo).filter(([k, v]) => v !== undefined && v !== "unchanged_toast"
+              && !(v === null && t[k] && typeof t[k] === "object" && k === "datos"))) });
       else if (nuevo && ev.eventType === "INSERT") tickets = [nuevo, ...tickets.filter(t => t.id !== nuevo.id)];
       else await cargar();
       // Las facturas solo cambian cuando un ticket termina: entonces sí se piden
