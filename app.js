@@ -563,8 +563,9 @@ async function pintarHoja() {
   const t = buscar(abierto);
   if (!t) { abierto = null; firmaHoja = ""; $("capaHoja").innerHTML = ""; return; }
   // Con varios trabajadores, otros tickets cambian a cada rato: si ESTE no cambió, no se toca la hoja
-  const firma = JSON.stringify([t.id, t.estado, t.mensaje, t.captcha_pedido, t.captcha_path, t.captcha_audio_path,
-    t.captcha_opciones, t.pregunta, t.falta_codigo, t.datos, t.total, t.uso_cfdi, t.tomado_por, t.vence, t._borrador,
+  const { vivo: _v, ...datosFijos } = t.datos || {};
+  const firma = JSON.stringify([t.id, t.estado, t.mensaje, vivoActivo(t) ? "vivo" : t.captcha_pedido, t.captcha_path, t.captcha_audio_path,
+    t.captcha_opciones, t.pregunta, t.falta_codigo, datosFijos, vivoActivo(t) ? _v?.botones : _v?.estado, t.total, t.uso_cfdi, t.tomado_por, t.vence, t._borrador,
     facturas.filter(f => f.ticket_id === t.id).map(f => f.id)]);
   if (firma === firmaHoja && $("capaHoja").innerHTML) return;
   const mismoTicket = firmaHoja.startsWith(JSON.stringify([t.id]).slice(0, -1));
@@ -576,6 +577,11 @@ async function pintarHoja() {
   let accion = "";
   if (ocultarCodigo(t) && (t.captcha_pedido || t.falta_codigo))
     accion = `<div class="caja"><p>Estamos generando tu factura. Te avisamos en cuanto esté lista.</p></div>`;
+  else if (vivoActivo(t)) accion = cajaVivo(t);
+  else if (t.falta_codigo && t.estado === "requiere_usuario" && t.datos?.vivo) accion = `
+    <div class="caja aviso"><p><b>El portal pide una verificación de seguridad.</b></p>
+      <p class="mini">Toca el botón cuando puedas: abrimos el portal y en unos segundos ves la pantalla aquí para resolverla. Tendrás unos 5 minutos.</p>
+      <button class="btn prim full" data-resolver>Resolver verificación</button></div>`;
   else if (t.captcha_pedido) accion = `
     <div class="caja aviso"><p><b>El portal pide un código de seguridad.</b> Ya llenamos todo lo demás; escribe lo que ves en la imagen.</p>
       ${t.mensaje && /no coincidió|imagen nueva|audio/.test(t.mensaje) ? `<p class="mini"><b>${esc(t.mensaje)}</b></p>` : ""}
@@ -641,11 +647,79 @@ async function pintarHoja() {
     if (/\.pdf$/i.test(t.foto_path || "")) $("imgTicket").outerHTML = `<a class="btn full" href="${foto}" target="_blank" rel="noopener">Ver ticket (PDF)</a>`;
     else $("imgTicket").src = foto;
   }
-  if (t.captcha_pedido) {
+  if (vivoActivo(t)) iniciarVivo(t);
+  else if (t.captcha_pedido) {
     const c = await urlFirmada(t.captcha_path); if (c && $("imgCap") && $("imgCap").src !== c) $("imgCap").src = c;
     if (t.captcha_audio_path && $("audCap")) { const a = await urlFirmada(t.captcha_audio_path); if (a) $("audCap").src = a; }
   }
   if (t.pregunta?.captura && $("imgPreg")) { const c = await urlFirmada(t.pregunta.captura, { cache: false }); if (c) $("imgPreg").src = c; }
+}
+
+/* ------------------------------------------------------------------ verificación en vivo (cualquier captcha)
+   El bot se pausa con el navegador abierto y sube cada segundo su pantalla. Lo que la persona toca o escribe aquí
+   se manda al bot (enviar_evento_vivo) y él lo hace en la página. Los botones salen solo si sirven en esa pantalla. */
+const vivoActivo = t => t.datos?.vivo?.estado === "activo" && !!t.captcha_pedido;
+let vivoReloj = null, vivoZoom = false, vivoN = -1;
+
+function cajaVivo(t) {
+  const b = t.datos.vivo.botones || [];
+  return `<div class="caja aviso"><p><b>${esc(nombreComercio(t))} pide una verificación.</b> Resuélvela tocando la pantalla del portal.</p>
+    <div class="vivo-marco" id="vivoMarco" style="overflow:auto;max-height:70vh;touch-action:${vivoZoom ? "auto" : "manipulation"}">
+      <img id="imgVivo" alt="Pantalla del portal" style="display:block;width:${vivoZoom ? "250%" : "100%"};max-width:none;cursor:crosshair"></div>
+    <p class="mini" id="vivoEstado">Conectando con el portal…</p>
+    ${b.includes("teclado") ? `<div class="dos"><input class="mono" id="vivoTexto" type="text" autocomplete="off" placeholder="Escribe aquí">
+      <button class="btn" data-vivo="enviar">Enviar</button></div>
+      <div class="dos"><button class="btn chico" data-vivo="borrar">⌫ Borrar</button><button class="btn chico" data-vivo="enter">↵ Enter</button></div>` : ""}
+    <div class="dos">
+      ${b.includes("cambiar") ? `<button class="btn" data-vivo="cambiar">Cambiar captcha</button>` : ""}
+      ${b.includes("acercar") ? `<button class="btn" data-vivo="acercar">${vivoZoom ? "Alejar" : "Acercar"}</button>` : ""}
+      ${b.includes("desplazar") ? `<button class="btn chico" data-vivo="arriba">▲</button><button class="btn chico" data-vivo="abajo">▼</button>` : ""}
+      ${b.includes("listo") ? `<button class="btn prim" data-vivo="listo">Listo</button>` : ""}
+    </div>
+    <button class="btn full" data-vivo="no_se_puede">No se puede</button></div>`;
+}
+
+async function eventoVivo(t, ev) {
+  const r = await sb.rpc("enviar_evento_vivo", { p_id: t.id, p_evento: ev });
+  if (r.error || !r.data) toast(r.error ? "No se pudo: " + r.error.message : "La verificación ya terminó.");
+  return !!r.data;
+}
+
+function iniciarVivo(t) {
+  clearInterval(vivoReloj); vivoN = -1;
+  const img = $("imgVivo"); if (!img) return;
+  // Toque = clic; arrastre (>15 px) = arrastrar la pieza. Coordenadas en la pantalla del bot.
+  let ini = null;
+  const aBot = e => { const r = img.getBoundingClientRect(), v = buscar(t.id)?.datos?.vivo || t.datos.vivo;
+    return { x: Math.round((e.clientX - r.left) / r.width * v.ancho), y: Math.round((e.clientY - r.top) / r.height * v.alto) }; };
+  img.addEventListener("pointerdown", e => { ini = { ...aBot(e), cx: e.clientX, cy: e.clientY }; });
+  img.addEventListener("pointerup", e => {
+    if (!ini) return; const fin = aBot(e), lejos = Math.hypot(e.clientX - ini.cx, e.clientY - ini.cy) > 15;
+    eventoVivo(t, lejos ? { tipo: "arrastrar", x: ini.x, y: ini.y, x2: fin.x, y2: fin.y } : { tipo: "clic", x: fin.x, y: fin.y });
+    if ($("vivoEstado")) $("vivoEstado").textContent = "Enviado al portal…";
+    ini = null;
+  });
+  const vuelta = async () => {
+    if (abierto !== t.id || !$("imgVivo")) return clearInterval(vivoReloj);
+    const { data } = await sb.from("tickets").select("id,estado,mensaje,datos,captcha_pedido,falta_codigo").eq("id", t.id).maybeSingle();
+    if (!data) return;
+    const local = buscar(t.id); if (local) Object.assign(local, data);
+    if (!vivoActivo(data)) { clearInterval(vivoReloj); return pintarHoja(); }
+    if (JSON.stringify(data.datos.vivo.botones) !== JSON.stringify(t.datos.vivo.botones)) { t.datos = data.datos; return pintarHoja(); }
+    if (data.datos.vivo.n !== vivoN) {
+      vivoN = data.datos.vivo.n;
+      const u = await urlFirmada(data.datos.vivo.ruta, { cache: false });
+      if (u && $("imgVivo")) $("imgVivo").src = u + "&n=" + vivoN;
+      if ($("vivoEstado")) $("vivoEstado").textContent = "En vivo · toca la pantalla como si estuvieras en el portal";
+    }
+    if (vivoZoom && $("vivoMarco") && !$("vivoMarco").dataset.centrado) {
+      const v = data.datos.vivo, m = $("vivoMarco"), im = $("imgVivo"), k = im.clientWidth / v.ancho;
+      m.scrollLeft = (v.caja.x + v.caja.width / 2) * k - m.clientWidth / 2;
+      m.scrollTop = (v.caja.y + v.caja.height / 2) * k - m.clientHeight / 2;
+      m.dataset.centrado = "1";
+    }
+  };
+  vuelta(); vivoReloj = setInterval(vuelta, 1000);
 }
 
 /* ------------------------------------------------------------------ foto: se reduce antes de subir */
@@ -1158,6 +1232,16 @@ document.addEventListener("click", async ev => {
     const r = await sb.rpc("autorizar_emision", { p_id: t.id });
     if (r.error) { el.disabled = false; return toast("No se pudo: " + r.error.message); }
     Object.assign(t, r.data); pintar(); return toast("Facturando…");
+  }
+  if (el.dataset.vivo && t) {
+    const a = el.dataset.vivo;
+    if (a === "acercar") { vivoZoom = !vivoZoom; firmaHoja = ""; return pintarHoja(); }
+    if (a === "enviar") { const v = $("vivoTexto")?.value || ""; if (!v) return; if (await eventoVivo(t, { tipo: "texto", texto: v })) $("vivoTexto").value = ""; return; }
+    if (a === "borrar") return eventoVivo(t, { tipo: "tecla", tecla: "Backspace" });
+    if (a === "enter") return eventoVivo(t, { tipo: "tecla", tecla: "Enter" });
+    if (a === "arriba" || a === "abajo") return eventoVivo(t, { tipo: "desplazar", dy: a === "arriba" ? -300 : 300 });
+    if (a === "no_se_puede" && !confirm("¿Seguro? El ticket pasará a otra forma de facturarlo.")) return;
+    return eventoVivo(t, { tipo: a });
   }
   if (el.dataset.captchaAccion && t) {
     el.disabled = true;

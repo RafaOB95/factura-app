@@ -352,6 +352,21 @@ def texto_pagina(page: Page) -> str:
 # --------------------------------------------------------------------------- pasos
 
 
+def revisar_vivo(page, ctx: dict) -> None:
+    """Verificación humana de cualquier tipo (hCaptcha, reCAPTCHA, Turnstile, rompecabezas…): la resuelve una
+    persona viendo la pantalla del bot en la app (ctx['_vivo']). El bot nunca la contesta."""
+    f = ctx.get("_vivo")
+    if not f:
+        return
+    from . import vivo
+    info = vivo.detectar(page)
+    if not info:
+        return
+    if not f(page, info):
+        raise RequiereUsuario("el portal pide una verificación de seguridad; la resuelve una persona")
+    page.wait_for_timeout(1500)
+
+
 def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path) -> None:
     res.datos["ultimo_paso"] = {k: v for k, v in paso.items()}
     paso = dict(paso)
@@ -377,6 +392,7 @@ def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Pat
         return
     _ejecutar_accion(page, paso, ctx, res, salida)
     revisar_captcha(page, ctx)
+    revisar_vivo(page, ctx)
     for campo in ("rfc", "nombre", "cp"):
         if f"perfil.{campo}" in str(paso):
             # Lo escribimos (o confirmamos) nosotros desde el perfil y el portal siguió adelante: cuenta para el
@@ -1268,7 +1284,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
              variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
              paciencia: float = 1, preguntar=None, respuestas: dict | None = None,
-             guardar_perfil=None, verificado: bool = False) -> Resultado:
+             guardar_perfil=None, verificado: bool = False, vivo=None) -> Resultado:
     """
     paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
@@ -1284,7 +1300,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
            "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil,
-           "_verificado": verificado, "_nombre_por_rfc": bool(receta.get("nombre_por_rfc"))}
+           "_verificado": verificado, "_nombre_por_rfc": bool(receta.get("nombre_por_rfc")), "_vivo": vivo}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
