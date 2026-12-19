@@ -1,0 +1,58 @@
+# SET GG1 estacionamientos (facturacion.setggi.com). Sin CAPTCHA.
+#
+# Recorrido en el portal real el 18/dic con un ticket de Palmas Uno (unidad "004 PALMAS UNO"):
+# - Aviso con botón #dia-aceptar; Paso 1: RFC, CP, razón social y régimen (lista con buscador, se elige por texto).
+# - Paso 2 (registra.jsp): primero se elige la unidad (#selectunidad, lista de ~60 estacionamientos "004 PALMAS UNO");
+#   el ticket la trae impresa tras "ESTACIONAMIENTO" (el OCR la pega: "PALMASUNO"), por eso se compara sin espacios.
+#   Luego # Boleto (= folio de 14 dígitos), Monto, Fecha (ISO) y Hora (HH:MM de la hora del cobro); "Agregar Boleto"
+#   responde "Tu boleto se registro correctamente" y muestra el total.
+# - El botón final es "Facturar" (#factura): NO se hizo clic. SIN VERIFICAR: la pantalla posterior y las descargas;
+#   por eso queda en borrador.
+nombre: setggi
+estado: borrador
+variables:
+  url: https://facturacion.setggi.com/facturacion/
+pasos:
+  - ir: "{url}"
+  - clic: "#dia-aceptar"
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+      "#cp": "{perfil.cp}"
+      "#razon": "{perfil.nombre}"
+  - clic: "#selectregimen"
+  - clic: "texto={perfil.regimen} "
+  - clic: "#boton"
+  - esperar_texto: ["Identificador Unidad"]
+  - clic: "#selectunidad"
+  - js: "(() => { const n = '{ticket.texto|estacionamiento_nombre}'; const a = [...document.querySelectorAll('a')].find(x => x.textContent.toUpperCase().replace(/[^A-Z0-9]/g, '').endsWith(n)); if (a) a.click(); return !!a; })()"
+  - exigir_js:
+      codigo: "document.querySelector('#selectunidad').textContent.trim().length > 0"
+      mensaje: "el portal no ofrece la unidad del ticket"
+      espera: 3
+  - llenar:
+      "#idboleto": "{ticket.folio}"
+  - tecla: {selector: "#idboleto", tecla: Tab}
+  - llenar:
+      "#monto": "{ticket.total|monto2}"
+  - tecla: {selector: "#monto", tecla: Tab}
+  - llenar:
+      "#fecha": "{ticket.fecha|fecha_iso}"
+  - llenar:
+      "#hora": "{ticket.texto|hora_cobro}"
+  - tecla: {selector: "#hora", tecla: Tab}
+  - exigir_js:
+      codigo: "['#idboleto','#monto','#fecha','#hora'].every(s => document.querySelector(s).value) && !document.querySelector('#botonBoleto').disabled"
+      mensaje: "el portal no aceptó los datos del boleto"
+      espera: 5
+  - esperar: 2
+  - clic: "#botonBoleto"
+  # Verificado 18/dic en el portal (ValidaBoletosServlet / initRegistra.js): el aviso sale solo 2 s y responde por
+  # "validacion": 0 = «Tu boleto se registro correctamente», 1 = «Este boleto ya fue agregado», 2 = «Este boleto ya fue
+  # facturado», otro = «La información del boleto es incorrecta». Antes solo se esperaba el caso 0 y los demás
+  # terminaban en un tiempo agotado sin explicación.
+  - esperar_texto: ["Tu boleto se registro correctamente", "ya fue agregado", "ya fue facturado", "es incorrecta", "no existe", "no encontrado", "inválido"]
+  - error_si_texto: ["[^.]*ya fue (agregado|facturado)[^.]*", "[^.]*informaci[óo]n del boleto es incorrecta[^.]*", "[^.]*no (existe|encontrado)[^.]*", "[^.]*inv[áa]lido[^.]*"]
+  - verificar_total: true
+emitir:
+  - clic: "#factura"
+  - esperar: 10

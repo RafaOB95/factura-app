@@ -3,8 +3,15 @@ nombre: office_depot
 estado: borrador
 pasos:
   - ir: https://facturacion.officedepot.com.mx/#/invoices
+  # Verificado en el portal 2026-12-18: un aviso de bienvenida («Omitir») tapa el formulario y el clic agotaba el tiempo.
+  - clic: "texto=Omitir"
+    opcional: true
   - llenar:
       "label=Número de ticket (ITU)": "{ticket.folio}"
       "label=Monto": "{ticket.total|monto2}"
   - clic: "texto=Validar y Continuar"
+  # Verificado 2026-12-18: tras validar sale «Validando datos…» unos segundos y luego el resultado (paso 2 o error
+  # «ITU NO DISPONIBLE… EN USO, INTENTE EN MEDIA HORA»: el portal reserva el ITU mientras valida, así que
+  # reintentar de inmediato lo bloquea; no repetir el ticket antes de 30 min).
+  - esperar: 10
   - pendiente: "faltan los pasos 2 (datos fiscales) y 3 (descarga)"
