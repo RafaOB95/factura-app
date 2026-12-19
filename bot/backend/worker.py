@@ -98,6 +98,8 @@ def terminar_simulado(conn, t: dict, worker: str, perfil: dict, emitiendo: bool)
     return terminar(conn, t, worker, "listo", "el portal reconoce el ticket: listo para facturar")
 
 
+MENSAJE_EN_PROCESO = "estamos generando tu factura; te avisamos en cuanto esté lista"
+
 MENSAJE_YA_FACTURADO = ("El portal indica que este ticket ya fue facturado antes. Si lo facturaste tú, no hace falta "
                         "hacer nada más; si no, revisa con el comercio.")
 
@@ -458,6 +460,7 @@ def preguntar_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float
             t["datos"] = {**(t.get("datos") or {}), "respuestas": {**((t.get("datos") or {}).get("respuestas") or {}), **r}}
             print(f"[pregunta] {str(t['id'])[:8]} contestada sola: {list(r)}", flush=True)
             return r
+        t["_pregunta_al_doctor"] = True   # el ticket queda «en proceso», no le pide nada al cliente
         llamar_doctor(t, f"el portal pide «{motivo}» ({[c.get('etiqueta') for c in campos]}) y no supimos contestarlo; "
                          "entra al portal, averigua el dato y enséñale a la receta")
         return None
@@ -741,6 +744,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
                     return terminar(conn, t, worker, "requiere_usuario",
                                     "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
+                if t.get("_pregunta_al_doctor"):
+                    return terminar(conn, t, worker, "manual", MENSAJE_EN_PROCESO, captura)
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             # Cualquier falla DESPUÉS del punto de no retorno: revisión humana, nunca reintento solo
             # (si se autorizó solo y falló ANTES del clic de emitir, no es punto de no retorno)
@@ -759,6 +764,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 if fila and fila["falta_codigo"]:
                     return terminar(conn, t, worker, "requiere_usuario",
                                     "falta el código de seguridad del portal: toca «Resolver código» cuando puedas escribirlo")
+                if t.get("_pregunta_al_doctor"):
+                    return terminar(conn, t, worker, "manual", MENSAJE_EN_PROCESO, captura)
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             if res.estado == "rechazado":
                 if re.search(r"ya (fue|ha sido|se ha) factur|facturado previamente", res.mensaje or "", re.I) \
@@ -778,12 +785,16 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     return terminar(conn, t, worker, "manual",
                                     "el portal dice que este ticket ya está facturado; estamos recuperando tu XML y PDF",
                                     captura)
+                if (r := reintento_por_falla_del_portal(conn, t, worker, res, captura)) is not None:
+                    return r
                 nuevos = releer_si_no_existe(conn, almacen, t, receta, res, worker)
                 if nuevos:
                     return terminar(conn, t, worker, "en_cola",
                                     "el portal no reconoció un dato; lo volvimos a leer de la foto y reintentamos")
                 return terminar(conn, t, worker, "rechazado", res.mensaje, captura)
             if res.estado == "incompleta":
+                if (r := reintento_por_falla_del_portal(conn, t, worker, res, captura)) is not None:
+                    return r
                 falta_dato = "falta el dato" in res.mensaje
                 return terminar(conn, t, worker, "rechazado" if falta_dato else "manual", res.mensaje, captura)
             if t["intentos"] >= MAX_INTENTOS:
@@ -799,6 +810,46 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
         return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
+
+
+# El portal tuvo una falla pasajera o pide esperar: no es un rechazo, se reintenta solo más tarde
+FALLA_PASAJERA = re.compile(r"ha ocurrido un error|error (interno|inesperado|al procesar)|intent[ea](lo)? (de nuevo |nuevamente )?"
+                            r"(m[aá]s tarde|en (media|una) hora|en unos minutos)|en uso|no disponible|security violation|"
+                            r"servicio no disponible|temporalmente|timeout|tiempo de espera", re.I)
+ESPERAS_PORTAL = [30 * 60, 2 * 3600, 8 * 3600, 24 * 3600]
+
+
+def reintento_por_falla_del_portal(conn, t, worker, res, captura):
+    """Si el portal falló por su lado («ha ocurrido un error», «intente en media hora»), el ticket se reintenta
+    solo con esperas crecientes (30 min, 2 h, 8 h, 24 h) en vez de quedarse rechazado esperando a una persona."""
+    if not FALLA_PASAJERA.search(res.mensaje or ""):
+        return None
+    n = int((t["datos"] or {}).get("reintentos_portal") or 0)
+    if n >= len(ESPERAS_PORTAL):
+        return None
+    conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_portal', %s::int) where id = %s",
+                 (n + 1, t["id"]))
+    return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=ESPERAS_PORTAL[n])
+
+
+# El portal tuvo una falla pasajera o pide esperar: no es un rechazo, se reintenta solo más tarde
+FALLA_PASAJERA = re.compile(r"ha ocurrido un error|error (interno|inesperado|al procesar)|intent[ea](lo)? (de nuevo |nuevamente )?"
+                            r"(m[aá]s tarde|en (media|una) hora|en unos minutos)|en uso|no disponible|security violation|"
+                            r"servicio no disponible|temporalmente", re.I)
+ESPERAS_PORTAL = [30 * 60, 2 * 3600, 8 * 3600, 24 * 3600]
+
+
+def reintento_por_falla_del_portal(conn, t, worker, res, captura):
+    """Si el portal falló por su lado («ha ocurrido un error», «intente en media hora»), el ticket se reintenta
+    solo con esperas crecientes (30 min, 2 h, 8 h, 24 h) en vez de quedarse rechazado esperando a una persona."""
+    if not FALLA_PASAJERA.search(res.mensaje or ""):
+        return None
+    n = int((t["datos"] or {}).get("reintentos_portal") or 0)
+    if n >= len(ESPERAS_PORTAL):
+        return None
+    conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_portal', %s::int) where id = %s",
+                 (n + 1, t["id"]))
+    return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=ESPERAS_PORTAL[n])
 
 
 # El portal no encuentra el ticket o dice que un dato no es válido: casi siempre es una mala lectura de la foto
@@ -1147,7 +1198,9 @@ def al_arrancar() -> None:
         # Se reintenta una vez POR ARREGLO (un ticket puede necesitar varios: emitir, luego recuperar la descarga)
         for t in conn.execute("""select id, datos->>'doctor_pr' pr from tickets where datos ? 'doctor_pr'
                                  and coalesce(datos->>'doctor_reintentado', '') <> datos->>'doctor_pr'
-                                 and estado in ('manual', 'rechazado', 'error')""").fetchall():
+                                 and (estado in ('manual', 'rechazado', 'error')
+                                      or (estado = 'requiere_usuario' and not coalesce(falta_codigo, false)
+                                          and not (datos ? 'en_celular')))""").fetchall():
             try:
                 numero = t["pr"].rstrip("/").rsplit("/", 1)[-1]
                 r = httpx.get(f"https://api.github.com/repos/{doctor.GITHUB_REPO}/pulls/{numero}",
@@ -1184,7 +1237,9 @@ def revisar_atorados(conn, limite: int = 1) -> None:
         return
     filas = conn.execute("""select t.id, t.estado, left(coalesce(t.mensaje, ''), 300) mensaje from tickets t
         where (t.estado in ('rechazado', 'manual', 'error')
-               or (t.estado = 'requiere_usuario' and t.datos ? 'en_celular'))
+               or (t.estado = 'requiere_usuario' and t.datos ? 'en_celular')
+               -- una pregunta del portal que quedó para el cliente (de antes de que dejáramos de preguntarle)
+               or (t.estado = 'requiere_usuario' and t.pregunta is not null and not coalesce(t.falta_codigo, false)))
           and t.actualizado > now() - interval '7 days'
           and not (t.datos ? 'sin_factura')
           and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id

@@ -88,3 +88,8 @@ def test_sin_guion_igual_pasa_al_celular_con_el_portal(monkeypatch):
     g = json.loads(conn.sql[0][1][0])["en_celular"]
     assert r == "requiere_usuario" and g["guion"] is None and g["firewall"] == "Cloudflare"
     assert g["portal"] == "https://www.lacomer.com.mx/emision-cfdiwebangular/"
+
+
+def test_hcaptcha_cuenta_como_antibot():
+    from facturador.celular import firma_antibot
+    assert firma_antibot("Verifying that you are not a robot...", "arkios") == "hCaptcha"
