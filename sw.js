@@ -1,5 +1,5 @@
 // Guarda la "cáscara" de la app para que abra rápido; los datos siempre vienen de Supabase.
-const VERSION = "factura-v38";
+const VERSION = "factura-v39";
 const CASCARA = ["./", "index.html", "app.js", "escaner.js", "estilos.css", "supabase.js", "manifest.webmanifest", "icono.svg", "icono-192.png", "icono-512.png"];
 // cache: "reload" = siempre del servidor (no de la caché del navegador, que GitHub Pages deja 10 min)
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(CASCARA.map(u => new Request(u, { cache: "reload" }))))); self.skipWaiting(); });
@@ -10,13 +10,13 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin) return;   // Supabase y CDN: siempre a la red
-  // Abre al instante con lo guardado y, por detrás, trae la versión nueva para la próxima vez.
+  // Primero la red (así una versión nueva se ve en cuanto se publica); sin conexión, lo guardado.
   // cache: "no-cache" obliga a revisar con el servidor (GitHub Pages guarda los archivos 10 min en el navegador)
   const red = fetch(e.request, { cache: "no-cache" }).then(r => {
     if (r.ok) { const c = r.clone(); caches.open(VERSION).then(k => k.put(e.request, c)); }
     return r;
   });
-  e.respondWith(caches.match(e.request).then(g => g || red).catch(() => red));
+  e.respondWith(red.catch(() => caches.match(e.request)));
   e.waitUntil(red.catch(() => {}));
 });
 

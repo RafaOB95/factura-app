@@ -593,6 +593,7 @@ async function pintarHoja() {
       </div>
       <label class="campo" for="hCap">Código<input class="mono" id="hCap" type="text" autocomplete="off" autocapitalize="characters"></label>
       <button class="btn prim full" data-captcha>Enviar código</button></div>`;
+  else if (t.datos?.sin_factura) accion = `<div class="caja aviso"><p>${esc(t.datos.sin_factura.mensaje || t.mensaje || "")}</p></div>`;
   else if (t.pregunta) accion = formPregunta(t);
   else if (t.falta_codigo && t.estado === "requiere_usuario") accion = `
     <div class="caja aviso"><p><b>El portal pide un código de seguridad.</b></p>
