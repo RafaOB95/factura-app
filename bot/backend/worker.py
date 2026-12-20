@@ -148,6 +148,11 @@ def bloqueo_de_firewall(t: dict, c: dict | None) -> tuple[str | None, str | None
         return None, url
 
 
+def dominio_coincide(host: str, dominio: str) -> bool:
+    host, dominio = (host or "").lower(), (dominio or "").lower()
+    return bool(dominio) and (host == dominio or host.endswith("." + dominio))
+
+
 def rutear(conn, t: dict) -> dict | None:
     if t.get("comercio_clave"):
         return conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
@@ -158,9 +163,10 @@ def rutear(conn, t: dict) -> dict | None:
             return c
     dominio = agente._dominio(t["datos"].get("portal"))
     if dominio:
-        c = conn.execute("select * from comercios where activo and dominio = %s", (dominio,)).fetchone()
-        if c:
-            return c
+        # Coincide el dominio o un subdominio; el OCR suele pegar un dígito («0cdn.parcoapp.com», Parco 20/dic/2026)
+        for c in conn.execute("select * from comercios where activo and dominio is not null").fetchall():
+            if dominio_coincide(dominio, c["dominio"]):
+                return c
     nombre = " " + re.sub(r"[^a-z0-9áéíóúñ' ]", " ", (t["datos"].get("comercio") or "").lower()) + " "
     mejor = None
     for c in conn.execute("select * from comercios where activo").fetchall():
