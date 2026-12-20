@@ -27,7 +27,9 @@ pasos:
   - clic: "button[type=submit] >> visible=true"
   - esperar: 4
   - error_si_texto: ["[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
-                     "[^.]*no existe[^.]*", "[^.]*incorrect[oa][^.]*", "[^.]*fuera de (tiempo|plazo)[^.]*"]
+                     "[^.]*no existe[^.]*", "[^.]*(?<!pago es )incorrect[oa][^.]*", "[^.]*fuera de (tiempo|plazo)[^.]*"]
+  # 19/dic/2026: el pie fijo de la página dice «si tu forma de pago es incorrecta, da Clic Aquí»; no es un error
+  # (rechazaba un Domino's válido). Por eso el «incorrecto» no cuenta cuando viene de «forma de pago es».
   - seleccionar: {"#persona": "FISICA"}
   - llenar:
       "#nombres": "{perfil.nombres}"
