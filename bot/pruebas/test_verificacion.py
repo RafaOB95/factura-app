@@ -90,6 +90,22 @@ def test_nombre_por_rfc_solo_con_marca_de_receta_y_rfc_capturado():
         motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
 
 
+def test_total_no_se_muestra_solo_con_marca_de_receta_y_rfc_capturado():
+    """Interfactura (19/dic/2026): el formulario no muestra importes; solo se omite si la receta lo declara."""
+    class P:
+        def evaluate(self, *a):
+            return "Datos Fiscales JUANA PEREZ LOPEZ Uso CFDI G03"
+    import pytest
+    ctx = {"perfil": PERFIL, "ticket": {"total": 248}, "_rfc_capturado": True}
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+    ctx["_total_no_se_muestra"] = True
+    motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+    del ctx["_rfc_capturado"]
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+
+
 def test_cp_de_sucursal_y_aviso_no_bloquean():
     """Palacio de Hierro (12/dic): la pantalla final muestra el CP de la sucursal y el del aviso de privacidad."""
     from facturador.motor import revisar_confirmacion

@@ -549,6 +549,11 @@ def verificar_antes_de_emitir(page: Page, ctx: dict, res: Resultado) -> None:
         # Deprisa (verificado 14/dic): el portal nunca muestra ni pide el nombre; lo toma del RFC que escribimos
         criticos.remove("nombre")
         res.bitacora.append("el portal no muestra el nombre; lo resuelve por el RFC capturado desde el perfil")
+    if "total" in criticos and ctx.get("_total_no_se_muestra") and ctx.get("_rfc_capturado"):
+        # Interfactura/Alsea (19/dic/2026): la pantalla del formulario nunca muestra importes; el ticket se
+        # identifica por folio+tienda+fecha y el portal ya lo aceptó (si no, error_si_texto habría parado antes)
+        criticos.remove("total")
+        res.bitacora.append("el portal no muestra el total; el ticket ya fue localizado por folio, tienda y fecha")
     if criticos and not ctx.get("_verificado"):
         # Portal nuevo o en revisión: sin ver RFC y total no se arriesga una factura
         raise DatosNoCoinciden(f"no pudimos confirmar en el portal: {', '.join(criticos)}. No emitimos nada; lo revisamos.")
@@ -1300,7 +1305,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
            "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil,
-           "_verificado": verificado, "_nombre_por_rfc": bool(receta.get("nombre_por_rfc")), "_vivo": vivo}
+           "_verificado": verificado, "_nombre_por_rfc": bool(receta.get("nombre_por_rfc")),
+           "_total_no_se_muestra": bool(receta.get("total_no_se_muestra")), "_vivo": vivo}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
