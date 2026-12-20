@@ -27,7 +27,10 @@ pasos:
   - clic: "button[type=submit] >> visible=true"
   - esperar: 4
   - error_si_texto: ["[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
-                     "[^.]*no existe[^.]*", "[^.]*incorrect[oa][^.]*", "[^.]*fuera de (tiempo|plazo)[^.]*"]
+                     "[^.]*no existe[^.]*", "[^.]*(ticket|tienda|rfc|fecha|datos)[^.]*incorrect[oa]s?[^.]*",
+                     "[^.]*fuera de (tiempo|plazo)[^.]*"]
+  # 2026-12-19: el pie del portal dice «si tu forma de pago es incorrecta, da Clic Aquí»; el patrón
+  # suelto «incorrect[oa]» lo tomaba como rechazo y el ticket quedaba atorado tras pasar la pantalla 1.
   - seleccionar: {"#persona": "FISICA"}
   - llenar:
       "#nombres": "{perfil.nombres}"
