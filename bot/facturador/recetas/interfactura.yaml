@@ -13,6 +13,7 @@
 # - "Enviar" emite de inmediato. Luego aparecen 2 enlaces Alsea.Viewer: 1º PDF, 2º XML.
 nombre: interfactura
 estado: borrador
+total_por_ticket: true   # el formulario no muestra el total (visto 19/dic/2026); el candado no lo exige
 variables:
   url: https://alsea.interfactura.com/RegistroDocumento.aspx
   marca: Dominos     # Starbucks, BurgerKing, Chilis, PFC, CCF, Italiannis, Vips, IJW, SAZONE, CHIPOTLE

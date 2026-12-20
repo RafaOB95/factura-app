@@ -90,6 +90,22 @@ def test_nombre_por_rfc_solo_con_marca_de_receta_y_rfc_capturado():
         motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
 
 
+def test_total_por_ticket_solo_con_marca_y_folio_capturado():
+    """Interfactura (19/dic): el formulario no muestra el total; se acepta solo si la receta lo declara y se capturó el folio."""
+    class P:
+        def evaluate(self, *a):
+            return "Datos Fiscales RFC " + PERFIL["rfc"] + " " + PERFIL["nombre"]
+    import pytest
+    ctx = {"perfil": PERFIL, "ticket": {"total": 248}}
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+    ctx["_total_por_ticket"] = True
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+    ctx["_capturados"] = {"folio"}
+    motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+
+
 def test_cp_de_sucursal_y_aviso_no_bloquean():
     """Palacio de Hierro (12/dic): la pantalla final muestra el CP de la sucursal y el del aviso de privacidad."""
     from facturador.motor import revisar_confirmacion
