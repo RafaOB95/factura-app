@@ -1,0 +1,39 @@
+# Parco (recibo digital de estacionamientos, cdn.parcoapp.com) — portal de facturación para invitados.
+#
+# Verificado en el portal real el 19/dic/2026 con un ticket de Parking Santa Fe (sin emitir):
+# - facturacion.parcoapp.com/guest-invoice pide RFC, «Fecha de pago» (calendario: se hace clic en el día del mes
+#   actual; deja «19-Dec-2026») y los ÚLTIMOS 8 caracteres del «Número de boleto» (UUID del recibo; el portal los
+#   llama «cartId»). «Continuar» solo busca el boleto (no emite).
+# - Con datos correctos pasa a /profile: muestra estacionamiento, fecha, Total y «Boleto …», y el formulario de
+#   datos fiscales (name, rfc ya llenado, fiscalRegime, zipCode, email). «Facturar» se habilita al llenarlos.
+# - SIN VERIFICAR: la pantalla después de «Facturar» (no se hizo clic) y el calendario de meses anteriores
+#   (solo se probó el mes actual).
+nombre: parco
+estado: borrador
+variables:
+  url: https://facturacion.parcoapp.com/guest-invoice
+pasos:
+  - ir: "{url}"
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "name=cartId": "{ticket.folio|ultimos8_hex}"
+  - clic: "#__next form > div:nth-of-type(2) > div:nth-of-type(2) input"
+  - clic: "texto={ticket.fecha|dia}"
+  - clic: "texto=Continuar"
+  - esperar_js:
+      codigo: "/Datos de facturación|no (se )?encontr|inválid|incorrect/i.test((document.body && document.body.innerText) || '')"
+      segundos: 30
+  - esperar_texto: ["Datos de facturación"]
+  - verificar_total: true
+  - llenar:
+      "name=name": "{perfil.nombre}"
+      "name=zipCode": "{perfil.cp}"
+      "name=email": "{perfil.correo}"
+  - seleccionar:
+      "name=fiscalRegime": "{perfil.regimen}"
+  - esperar: 1
+emitir:
+  - clic: "texto=Facturar"
+  - esperar: 8
+  # La pantalla posterior no se pudo ver sin emitir: descargar_auto busca XML/PDF y no falla si no hay.
+  - descargar_auto: {}
