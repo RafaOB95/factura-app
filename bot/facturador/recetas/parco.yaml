@@ -1,0 +1,36 @@
+# Parco (Parking Santa Fe y otros estacionamientos que cobran con Parco) — facturación como invitado.
+# Verificado en el portal el 19/dic/2026 (sin emitir): el recibo de cdn.parcoapp.com NO es el portal;
+# el portal es facturacion.parcoapp.com/guest-invoice. Sin CAPTCHA.
+#
+# Aprendizajes:
+# - Pide RFC, fecha de pago (calendario: se hace clic en el día del mes en curso) y los ÚLTIMOS 8 caracteres
+#   del número de boleto (UUID del recibo, sin guiones: 8cb4fd47-…-ff3600b47e1d → 00b47e1d).
+# - Luego muestra el recibo (total) y un formulario: razón social, régimen, CP y correo. El RFC ya viene puesto.
+# - "Facturar" emite. NO se pudo probar la descarga (no se emite en pruebas): borrador hasta ver una factura real.
+nombre: parco
+estado: borrador
+pasos:
+  - ir: https://facturacion.parcoapp.com/guest-invoice
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "name=cartId": "{ticket.folio|ultimos8}"
+  - clic: "form input[type=text]:not([name])"
+  # Día del calendario (el portal abre en el mes en curso)
+  - clic: "xpath=//*[normalize-space(text())='{ticket.fecha|dia}' and not(self::label) and not(self::input)][ancestor::form]"
+  - clic: "button:has-text('Continuar')"
+  - esperar: 5
+  - error_si_texto: ["[^.]*no (se )?(encontr|existe|es v)[^.]*", "[^.]*ya (fue|ha sido|est[aá]) facturad[oa][^.]*"]
+  - verificar_texto: "{ticket.total|monto2}"
+  - llenar:
+      "name=name": "{perfil.nombre}"
+      "name=zipCode": "{perfil.cp}"
+      "name=email": "{perfil.correo}"
+  - seleccionar: {"name=fiscalRegime": "{perfil.regimen}"}
+  - esperar: 2
+
+emitir:
+  - clic: "button:has-text('Facturar')"
+  - esperar_texto: ["Factura generada", "factura fue", "correo", "Descargar"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "a:has-text('XML'), button:has-text('XML')", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "a:has-text('PDF'), button:has-text('PDF')", modo: clic}

@@ -52,7 +52,13 @@ san_pablo:
   receta: pegaso
   modo: auto
 
-best_parking:         # Estacionamientos Santa Teresa / Best Parking (bestparking.mx/facturacion.php → portal Pegaso)
+parco:                # Parco (Parking Santa Fe…): el recibo viene de cdn.parcoapp.com; el portal es facturacion.parcoapp.com (19/dic/2026)
+  alias: [parco, parking santa fe, pagar con parco]
+  dominio: parcoapp.com
+  receta: parco
+  modo: auto
+
+best_parking:       # Estacionamientos Santa Teresa / Best Parking (bestparking.mx/facturacion.php → portal Pegaso)
   rfc: [EST880122NG0]   # del ejemplo de su página; el ticket real (Sucursal Universidad, 07/12/2026) no traía RFC legible
   alias: [santa teresa, estacionamiento santa teresa, estacionamientos santa teresa, best parking, bestparking, estacionam sta teresa]
   dominio: bestparking.mx

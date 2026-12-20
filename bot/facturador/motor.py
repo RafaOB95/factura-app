@@ -216,6 +216,8 @@ FILTROS = {
     # Deprisa (14/dic): el "Recibo 52237" impreso en el ticket es el campo "Recibo" del portal; solo viene en el texto
     "recibo_texto": lambda v: (re.search(r"Recibo\s*[:#]?\s*(\d{3,})", str(v), re.I) or [None, ""])[1],
     "ultimos7": lambda v: re.sub(r"\D", "", str(v))[-7:],
+    # Parco (19/dic): el boleto es un UUID y el portal pide solo los últimos 8 caracteres (hex, sin guiones)
+    "ultimos8": lambda v: re.sub(r"[^0-9A-Za-z]", "", str(v))[-8:],
     # Hora de compra (HH:MM:SS) del texto del ticket: "Fecha de Compra:11/12/2026 13:06:02" (eGas pide la hora)
     "hora_compra": lambda v: _hora_compra(v),
     # Nombre del estacionamiento impreso tras "ESTACIONAMIENTO" (SET GG1: "PALMASUNO"), en mayúsculas y sin espacios
