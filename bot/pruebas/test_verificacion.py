@@ -122,3 +122,19 @@ def test_cp_del_cliente_distinto_si_bloquea():
     problemas, _ = revisar_confirmacion("Receptor: X  Código Postal: 01509  Total 10.00",
                                         {"rfc": "R", "cp": "01430"}, {"total": 10})
     assert problemas and "01509" in problemas[0]
+
+
+def test_total_no_se_muestra_solo_con_marca_de_receta_y_rfc_capturado():
+    """Interfactura (19/dic/2026): el formulario no muestra importes; solo se omite si la receta lo declara."""
+    class P:
+        def evaluate(self, *a):
+            return "Datos Fiscales JUANA PEREZ LOPEZ Uso CFDI G03"
+    import pytest
+    ctx = {"perfil": PERFIL, "ticket": {"total": 248}, "_rfc_capturado": True}
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+    ctx["_total_no_se_muestra"] = True
+    motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+    del ctx["_rfc_capturado"]
+    with pytest.raises(motor.DatosNoCoinciden):
+        motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
