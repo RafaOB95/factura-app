@@ -153,6 +153,12 @@ palacio_de_hierro:
   modo: asistido
   nota: CAPTCHA de imagen; código de ticket de 18 dígitos; receta en borrador (emisión sin verificar)
 
+parco:                # Recibos digitales de Parco (cdn.parcoapp.com) → facturacion.parcoapp.com/guest-invoice (19/dic/2026)
+  alias: [parco, parking santa fe, parcoapp]
+  dominio: parcoapp.com
+  receta: parco
+  modo: auto
+
 oxxo_gas:
   alias: [oxxo gas]
   modo: asistido
