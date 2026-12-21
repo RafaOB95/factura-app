@@ -28,6 +28,17 @@ pasos:
   - esperar_texto: ["Mis datos son correctos"]
   - clic: "#id_accept_confirm"
   - esperar: 2
+  # Si el cuadro sigue abierto (el primer clic a veces no lo cierra), se repite el clic.
+  - clic: "#id_accept_confirm"
+    si_texto: "Estás seguro que tus datos son correctos"
+    opcional: true
+  - esperar: 2
+  # 20/dic/2026: el clic en #facturar agotó 20 s porque el cuadro «Confirma tus datos» seguía tapando la página
+  # (cierra con animación). Verificado en el portal: ya cerrado, el botón queda habilitado y sin nada encima.
+  - esperar_js:
+      codigo: "(() => { const b = document.querySelector('#facturar'); if (!b || b.disabled) return false; b.scrollIntoView({block:'center'}); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width/2, r.y + r.height/2); return e === b || b.contains(e); })()"
+      segundos: 40
+      mensaje: "el portal no habilitó «Realizar facturación»"
 emitir:
   - clic: "#facturar"
   - esperar: 8
