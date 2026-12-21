@@ -233,6 +233,8 @@ def _caso(conn, t: dict, motivo: str) -> dict:
                          (t["id"],)).fetchall()
     datos = {k: v for k, v in (t["datos"] or {}).items() if k not in ("numeros", "candidatos")}
     p = {**(perfil.get("datos_extra") or {}), **{k: perfil.get(k) for k in ("rfc", "nombre", "cp", "regimen", "correo")}}
+    from .correo import direccion_recepcion   # en los portales va la dirección de recepción de la app
+    p["correo"] = direccion_recepcion(t.get("perfil_id")) or p.get("correo")
     p["uso_cfdi"] = t.get("uso_cfdi")
     return {"motivo": motivo, "ticket_id": str(t["id"]), "estado_ticket": t["estado"], "mensaje_ticket": t["mensaje"],
             "ticket": datos, "perfil": p, "comercio": c, "receta": (c or {}).get("receta"),

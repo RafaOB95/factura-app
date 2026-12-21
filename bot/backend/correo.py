@@ -2,8 +2,10 @@
 Facturas que el portal SOLO manda por correo (McDonald's, Office Depot...): el bot las lee del buzón y las
 registra en la app como si el usuario las hubiera subido (mismo candado: RFC del cliente, total, UUID).
 
-- Solo lectura: el buzón se abre en modo read-only y solo se buscan correos dirigidos a las direcciones de
-  recepción (usuario+alias@gmail.com) que están en perfiles_fiscales.correo. Nunca se borra ni se envía nada.
+- Cada perfil tiene una dirección de recepción (buzon+<id>@gmail.com, direccion_recepcion) que el bot usa en los
+  portales; el correo real del cliente se queda en su perfil.
+- Lectura: el buzón se abre en modo read-only y solo se buscan correos dirigidos a esas direcciones; nunca se borra.
+- Envío: cada factura nueva (PDF y XML) se le manda una vez al correo real del cliente (enviar_pendientes).
 - Credenciales en /etc/factura.env (servidor/activar-correo.sh): CORREO_USUARIO y CORREO_CLAVE (contraseña de
   aplicación de Gmail).
 - Cada correo se procesa una vez (app_config 'correo_vistos'). Si la factura cuadra con UN ticket del perfil sin
@@ -13,6 +15,8 @@ from __future__ import annotations
 
 import email
 import hashlib
+import smtplib
+from email.message import EmailMessage
 import imaplib
 import io
 import json
@@ -31,6 +35,25 @@ UUID_RE = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{
 
 def disponible() -> bool:
     return bool(os.environ.get("CORREO_USUARIO") and os.environ.get("CORREO_CLAVE"))
+
+
+def direccion_recepcion(perfil_id) -> str | None:
+    """Dirección que el bot usa en los portales para ESTE perfil (el cliente no la ve ni la configura):
+    buzon+<8 caracteres del perfil>@dominio. El correo real del cliente queda en su perfil y ahí se le reenvía."""
+    usuario = (os.environ.get("CORREO_USUARIO") or "").lower()
+    if "@" not in usuario or not perfil_id:
+        return None
+    local, dominio = usuario.split("@", 1)
+    return f"{local}+{str(perfil_id).replace('-', '')[:8]}@{dominio}"
+
+
+def es_del_buzon(correo: str | None) -> bool:
+    usuario = (os.environ.get("CORREO_USUARIO") or "").lower()
+    if "@" not in usuario or not correo:
+        return False
+    local, dominio = usuario.split("@", 1)
+    c = correo.lower()
+    return c == usuario or (c.startswith(local + "+") and c.endswith("@" + dominio))
 
 
 def _nombre(parte: Message) -> str:
@@ -129,9 +152,7 @@ def revisar(conn, almacen, log=print) -> int:
     if not disponible():
         return 0
     usuario = os.environ["CORREO_USUARIO"].lower()
-    local, dominio = usuario.split("@")
-    perfiles = conn.execute("""select id, user_id, rfc, lower(correo) correo from perfiles_fiscales
-                               where lower(correo) like %s""", (f"{local}+%@{dominio}",)).fetchall()
+    perfiles = conn.execute("select id, user_id, rfc, lower(correo) correo from perfiles_fiscales").fetchall()
     if not perfiles:
         return 0
     fila = conn.execute("select valor from app_config where clave = 'correo_vistos'").fetchone()
@@ -147,8 +168,14 @@ def revisar(conn, almacen, log=print) -> int:
         _estado(conn, "ok")
         im.select(carpeta_todos(im), readonly=True)
         for p in perfiles:
-            typ, ids = im.uid("search", None, "X-GM-RAW", f'"to:{p["correo"]} has:attachment newer_than:{DIAS}d"')
-            for uid in (ids[0].split() if typ == "OK" and ids and ids[0] else []):
+            # La dirección de recepción del perfil (y la vieja +alias si alguien la puso a mano en el perfil)
+            direcciones = {direccion_recepcion(p["id"])} | ({p["correo"]} if es_del_buzon(p["correo"])
+                                                             and "+" in (p["correo"] or "") else set())
+            uids = []
+            for d_ in direcciones:
+                typ, ids = im.uid("search", None, "X-GM-RAW", f'"to:{d_} has:attachment newer_than:{DIAS}d"')
+                uids += ids[0].split() if typ == "OK" and ids and ids[0] else []
+            for uid in dict.fromkeys(uids):
                 typ, d = im.uid("fetch", uid, "(BODY.PEEK[])")
                 if typ != "OK" or not d or not isinstance(d[0], tuple):
                     continue
@@ -194,3 +221,62 @@ def revisar(conn, almacen, log=print) -> int:
                         on conflict (clave) do update set valor = excluded.valor""",
                      (json.dumps(sorted(vistos)[-2000:]),))
     return nuevos
+
+
+# --------------------------------------------------------------------------- envío al cliente
+
+def _cuerpo(t: dict, f: dict) -> tuple[str, str]:
+    comercio = (t["datos"] or {}).get("comercio") or f.get("emisor_nombre") or "tu compra"
+    total = f"${float(f['total']):,.2f}" if f.get("total") is not None else ""
+    asunto = f"Tu factura de {comercio} {total}".strip()
+    texto = (f"Hola,\n\nAquí está la factura de tu ticket de {comercio}"
+             f"{' por ' + total if total else ''}.\n\nFolio fiscal (UUID): {f['uuid_sat']}\n"
+             f"Emisor: {f.get('emisor_nombre') or f.get('emisor_rfc') or ''}\n\n"
+             "También la tienes guardada en la app.\n")
+    return asunto, texto
+
+
+def enviar_pendientes(conn, almacen, log=print, limite: int = 5) -> int:
+    """Manda al correo REAL del cliente el PDF y el XML de cada factura nueva (una sola vez por ticket).
+    Solo las facturas guardadas después de activar el envío (no se reenvía lo viejo)."""
+    if not disponible():
+        return 0
+    desde = conn.execute("select valor from app_config where clave = 'envio_desde'").fetchone()
+    if not desde:
+        conn.execute("insert into app_config (clave, valor) values ('envio_desde', now()::text)")
+        return 0
+    filas = conn.execute(
+        """select f.*, t.id tid, t.datos, p.correo destino from facturas f
+           join tickets t on t.id = f.ticket_id join perfiles_fiscales p on p.id = t.perfil_id
+           where f.creado > %s::timestamptz and not (t.datos ? 'factura_enviada')
+             and coalesce(p.correo, '') like '%%@%%'
+           order by f.creado limit %s""", (desde["valor"], limite)).fetchall()
+    enviados = 0
+    if not filas:
+        return 0
+    usuario = os.environ["CORREO_USUARIO"]
+    with smtplib.SMTP_SSL(os.environ.get("CORREO_SMTP", "smtp.gmail.com"), 465, timeout=30) as s:
+        s.login(usuario, os.environ["CORREO_CLAVE"])
+        for f in filas:
+            if es_del_buzon(f["destino"]):   # nunca a nuestro propio buzón (se volvería a leer)
+                continue
+            asunto, texto = _cuerpo({"datos": f["datos"]}, f)
+            m = EmailMessage()
+            m["From"] = f"Factura <{usuario}>"
+            m["To"] = f["destino"]
+            m["Subject"] = asunto
+            m.set_content(texto)
+            for ruta, tipo, ext in ((f.get("pdf_path"), ("application", "pdf"), "pdf"),
+                                    (f.get("xml_path"), ("application", "xml"), "xml")):
+                if ruta:
+                    try:
+                        m.add_attachment(almacen.bajar(ruta), maintype=tipo[0], subtype=tipo[1],
+                                         filename=f"{f['uuid_sat']}.{ext}")
+                    except Exception as e:
+                        log(f"[correo] no pude adjuntar {ext}: {e}")
+            s.send_message(m)
+            conn.execute("""update tickets set datos = datos || jsonb_build_object('factura_enviada', now()::text)
+                            where id = %s""", (f["tid"],))
+            log(f"[correo] factura {f['uuid_sat'][:8]} enviada al cliente")
+            enviados += 1
+    return enviados

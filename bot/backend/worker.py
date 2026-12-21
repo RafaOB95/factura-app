@@ -30,7 +30,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from facturador import motor, agente, cruce
-from . import avisos, cfdi, doctor, revision
+from . import avisos, cfdi, correo, doctor, revision
 from .almacen import desde_entorno
 from .sembrar_comercios import limpiar_nombre, mismo_comercio
 
@@ -691,6 +691,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         p = {**(perfil.get("datos_extra") or {}),
              **{k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}}
         p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
+        # En los portales va la dirección de recepción de la app: la factura llega al buzón, se guarda y se le
+        # reenvía al cliente a su correo real (backend/correo.py)
+        p["correo"] = correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")
         if c and c.get("modo") == "celular":
             # Portal con firewall anti-bots comprobado: se factura desde el celular del cliente
             return pasar_a_celular(conn, t, worker, c, p)
@@ -1488,7 +1491,6 @@ def asegurar_llaves_avisos(conn) -> None:
 
 
 def revisar_correo(conn) -> None:
-    from . import correo
     if not correo.disponible():
         return
     reciente = conn.execute("""select 1 from app_config where clave = 'correo_ultima'
@@ -1500,6 +1502,11 @@ def revisar_correo(conn) -> None:
     n = correo.revisar(conn, desde_entorno(), log=lambda m: print(m, flush=True))
     if n:
         print(f"[correo] {n} factura(s) del correo", flush=True)
+    try:
+        correo.enviar_pendientes(conn, desde_entorno(), log=lambda m: print(m, flush=True))
+    except Exception as e:
+        correo._estado(conn, f"error al enviar: {type(e).__name__}: {str(e)[:120]}")
+        raise
 
 
 def latido() -> None:
