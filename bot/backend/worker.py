@@ -32,6 +32,7 @@ from psycopg.rows import dict_row
 from facturador import motor, agente, cruce
 from . import avisos, cfdi, doctor, revision
 from .almacen import desde_entorno
+from .sembrar_comercios import limpiar_nombre, mismo_comercio
 
 RAIZ = Path(__file__).resolve().parents[1]
 RECETAS = RAIZ / "facturador" / "recetas"
@@ -167,10 +168,11 @@ def rutear(conn, t: dict) -> dict | None:
         for c in conn.execute("select * from comercios where activo and dominio is not null").fetchall():
             if dominio_coincide(dominio, c["dominio"]):
                 return c
-    nombre = " " + re.sub(r"[^a-z0-9áéíóúñ' ]", " ", (t["datos"].get("comercio") or "").lower()) + " "
+    # Nombres comparados ya limpios: «McDonald's», «MCDONALDS» y «Mcdonalds S.A. de C.V.» son lo mismo
+    nombre = " " + limpiar_nombre(t["datos"].get("comercio")) + " "
     mejor = None
     for c in conn.execute("select * from comercios where activo").fetchall():
-        for alias in c["alias"]:
+        for alias in {limpiar_nombre(a) for a in c["alias"]} - {""}:
             if f" {alias} " in nombre or (len(alias) > 4 and alias in nombre):
                 if not mejor or len(alias) > mejor[0]:
                     mejor = (len(alias), c)
@@ -218,10 +220,12 @@ def guardar_aprendida(conn, t: dict, c: dict, receta: dict, nombre: str | None) 
     nombre = nombre or receta.get("nombre_comercio") or c.get("nombre") or dominio or "Comercio"
     receta["nombre_comercio"] = nombre
     clave = c.get("clave")
-    if not clave and dominio:
-        # Mismo portal ya registrado con otro nombre: se reusa ese comercio en vez de crear un duplicado
-        for otro in conn.execute("select clave, dominio from comercios where activo and dominio is not null").fetchall():
-            if dominio_coincide(dominio, otro["dominio"]) or dominio_coincide(otro["dominio"], dominio):
+    if not clave:
+        # Mismo negocio ya registrado con otro nombre (mismo RFC o mismo portal propio): se reusa ese comercio
+        rfc = (t["datos"].get("rfc_emisor") or "").upper().replace("-", "").replace(" ", "")
+        yo = {"rfcs": [rfc] if rfc else [], "dominio": dominio}
+        for otro in conn.execute("select clave, rfcs, dominio from comercios where activo").fetchall():
+            if mismo_comercio(yo, otro):
                 clave = otro["clave"]
                 break
     clave = clave or _slug(dominio or nombre)
@@ -1337,8 +1341,8 @@ def atender_pedidos_doctor(conn) -> None:
 
 
 def revisar_atorados(conn, limite: int = 1) -> None:
-    """Cualquier ticket que terminó atorado (rechazado, manual, error, o esperando en el celular) y que el doctor
-    no ha revisado en las últimas 6 h, se le manda al doctor: entra al portal con Chromium, aprende y corrige.
+    """Vigilante: cualquier ticket atorado (rechazado, manual, error, o esperando en el celular) que lleva 1 h sin
+    moverse y que el doctor no ha revisado en esa hora, se le manda al doctor: entra al portal con Chromium, aprende y corrige.
     No incluye los que esperan un código o una respuesta del operador (eso ya está en curso)."""
     if not doctor.disponible():
         return
@@ -1349,8 +1353,11 @@ def revisar_atorados(conn, limite: int = 1) -> None:
                or (t.estado = 'requiere_usuario' and t.pregunta is not null and not coalesce(t.falta_codigo, false)))
           and t.actualizado > now() - interval '7 days'
           and not (t.datos ? 'sin_factura')
+          -- vigilante: lleva 1 h sin moverse y el doctor no lo ha visto en esa hora
+          and t.actualizado < now() - interval '1 hour'
+          and coalesce(t.proximo_intento, t.actualizado) < now()
           and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id
-                          and (d.estado = 'corriendo' or d.creado > now() - interval '6 hours'))
+                          and (d.estado = 'corriendo' or d.creado > now() - interval '1 hour'))
           and (select count(*) from doctor_sesiones d where d.ticket_id = t.id) < %s
           and not exists (select 1 from doctor_sesiones d where d.estado = 'corriendo'
                           and d.creado > now() - interval '45 minutes')
@@ -1374,8 +1381,24 @@ def vigia(conn) -> None:
     for f in n:
         print(f"[vigía] {str(f['id'])[:8]}: listo + facturar sin confirmar → se autoriza solo", flush=True)
     ops = operadores(conn)
+    unificar_al_dia(conn, ops)
     if not ops:
         return
+    # 4) en la cola sin que nadie lo tome desde hace >1 h (el bot está trabado o caído): aviso una vez cada 12 h
+    for t in conn.execute("""select id, estado, datos->>'comercio' comercio from tickets
+                             where estado in ('subido', 'leido', 'en_cola', 'procesando')
+                               and coalesce(proximo_intento, actualizado) < now() - interval '1 hour'
+                               and actualizado < now() - interval '1 hour'
+                               and coalesce((datos->>'aviso_operador')::timestamptz, 'epoch') < now() - interval '12 hours'
+                          """).fetchall():
+        titulo = f"{t['comercio'] or 'Un ticket'}: lleva más de 1 h en la cola"
+        cuerpo = (f"Está en «{t['estado']}» y el bot no lo ha tomado. Revisa que el servidor esté corriendo "
+                  "(el latido) o si se quedó trabado.")
+        for uid in ops:
+            avisos.avisar_usuario(conn, uid, titulo, cuerpo, t["id"], accion="abrir", urgente=False)
+        conn.execute("update tickets set datos = datos || jsonb_build_object('aviso_operador', now()::text) "
+                     "where id = %s", (t["id"],))
+        print(f"[vigía] cola atorada: {str(t['id'])[:8]}", flush=True)
     filas = conn.execute("""select t.id, t.estado, t.mensaje, t.datos->>'comercio' comercio, t.falta_codigo,
               (t.datos ? 'en_celular') celular,
               (select count(*) from doctor_sesiones d where d.ticket_id = t.id) sesiones,
@@ -1398,7 +1421,8 @@ def vigia(conn) -> None:
                               "(verificación o portal que bloquea bots).")
         elif t["sesiones"] >= doctor.MAX_POR_TICKET and not t["corriendo"] and not t["aviso"]:
             titulo, cuerpo = (f"{nombre}: sin solución automática",
-                              f"El doctor lo revisó {t['sesiones']} veces y no pudo. Último estado: {(t['mensaje'] or '')[:150]}")
+                              f"El doctor lo revisó {t['sesiones']} veces y no pudo. Qué pasó: "
+                              f"{(t['mensaje'] or 'sin detalle')[:150]}. Qué falta: revisarlo a mano en el portal.")
         else:
             continue
         for uid in ops:
@@ -1406,6 +1430,34 @@ def vigia(conn) -> None:
         conn.execute("update tickets set datos = datos || jsonb_build_object('aviso_operador', now()::text) "
                      "where id = %s", (t["id"],))
         print(f"[vigía] aviso al operador: {str(t['id'])[:8]} {titulo}", flush=True)
+
+
+def unificar_al_dia(conn, ops: list) -> None:
+    """Una vez al día: junta los comercios duplicados seguros y avisa de los dudosos (mismo nombre, otro RFC)."""
+    from .sembrar_comercios import unificar, dudosos, _filas
+    hecho = conn.execute("""select 1 from app_config where clave = 'unificar_ultima'
+                            and valor::timestamptz > now() - interval '1 day'""").fetchone()
+    if hecho:
+        return
+    conn.execute("""insert into app_config (clave, valor) values ('unificar_ultima', now()::text)
+                    on conflict (clave) do update set valor = excluded.valor""")
+    try:
+        for viejo, nuevo in unificar(conn):
+            print(f"[vigía] comercio {viejo} unificado en {nuevo}", flush=True)
+        ya = set(json.loads((conn.execute("select valor from app_config where clave = 'dudosos_avisados'")
+                             .fetchone() or {"valor": "[]"})["valor"]))
+        nuevos = [p for p in dudosos(_filas(conn)) if "|".join(p) not in ya]
+        if nuevos and ops:
+            lista = ", ".join(f"{a} y {b}" for a, b in nuevos[:5])
+            for uid in ops:
+                avisos.avisar_usuario(conn, uid, "Comercios con el mismo nombre",
+                                      f"No los junté porque tienen otro RFC o portal: {lista}. Revisa si son el mismo.",
+                                      None, accion="abrir", urgente=False)
+            conn.execute("""insert into app_config (clave, valor) values ('dudosos_avisados', %s)
+                            on conflict (clave) do update set valor = excluded.valor""",
+                         (json.dumps(sorted(ya | {"|".join(p) for p in nuevos})),))
+    except Exception as e:
+        print(f"[vigía] unificar: {e}", flush=True)
 
 
 def asegurar_llaves_avisos(conn) -> None:

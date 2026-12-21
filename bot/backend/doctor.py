@@ -89,6 +89,10 @@ Material:
   ver qué elementos coinciden). Si fue a un texto o párrafo y no al botón, ese es el error: corrige el selector o el
   motor. Solo cuando el clic sí fue al botón correcto busca otras causas.
 - Corre `python -m pytest pruebas -q` antes de terminar: deben pasar.
+- Que tu receta funcione aparte NO basta: el ticket tiene que USARLA. En caso.json, «comercio» es el registro al
+  que apunta el ticket (y su «receta»). Si no es el de tu receta (otro nombre, sin receta, solo «aprendida por el
+  agente»), corrige comercios.yaml (alias, dominio o rfc) para que ese ticket llegue a tu receta. Al terminar,
+  yo reintento el ticket de inmediato; si vuelve a fallar, te llamo otra vez con el nuevo error.
 
 Reglas:
 - Cambios mínimos y generales (que sirvan a otros comercios con el mismo portal), con un comentario corto en
@@ -221,7 +225,8 @@ def _git(cwd: Path, *args: str, check: bool = True) -> str:
 def _caso(conn, t: dict, motivo: str) -> dict:
     perfil = conn.execute("select rfc, nombre, cp, regimen, correo, datos_extra from perfiles_fiscales where id = %s",
                           (t["perfil_id"],)).fetchone() or {}
-    c = conn.execute("select clave, nombre, receta, dominio, variables, verificado from comercios where clave = %s",
+    c = conn.execute("""select clave, nombre, receta, receta_json is not null as receta_aprendida_por_agente,
+                               dominio, alias, rfcs, variables, verificado from comercios where clave = %s""",
                      (t["comercio_clave"],)).fetchone() if t.get("comercio_clave") else None
     diags = conn.execute("""select creado, origen, receta, estado, mensaje, ultimo_paso, bitacora, url_final,
                                    texto_pagina from diagnosticos where ticket_id = %s order by id desc limit 4""",
@@ -335,6 +340,23 @@ def _aplicar_correccion(db: str, ticket_id: str, correccion: dict) -> None:
                      where id = %s and estado in ('manual', 'error', 'rechazado', 'requiere_usuario')""",
                   (json.dumps({**correccion, "corregido_por_doctor": True}, ensure_ascii=False),
                    json.dumps(cands, ensure_ascii=False), ticket_id))
+
+
+def reintentar_para_verificar(db: str, ticket_id: str, sid) -> bool:
+    """Vuelve a poner el ticket en la cola tras una sesión que no cambió nada. No toca tickets que esperan a una
+    persona (código, celular) ni los que ya intentaron emitir sin confirmar si salió (eso lo decide el doctor)."""
+    with psycopg.connect(db, autocommit=True) as c:
+        c.execute("select set_config('app.quien', 'sistema:doctor', false)")
+        fila = c.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                              mensaje = 'reintentando después de la revisión',
+                              datos = datos || jsonb_build_object('doctor_verifica', %s::text)
+                            where id = %s and coalesce(datos->>'doctor_verifica', '') <> %s::text
+                              and not (datos ? 'sin_factura') and not (datos ? 'en_celular')
+                              and not coalesce(falta_codigo, false)
+                              and not coalesce((datos->>'intento_emitir')::boolean, false)
+                              and estado in ('manual', 'rechazado', 'error', 'requiere_usuario')
+                            returning id""", (str(sid), ticket_id, str(sid))).fetchone()
+    return bool(fila)
 
 
 def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
@@ -488,6 +510,10 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                 conn.execute("update tickets set datos = datos || %s::jsonb where datos->>'doctor_sesion' = %s",
                              (json.dumps({"doctor_pr": pr}), str(sid)))
 
+    if estado == "sin_cambios":
+        # El doctor cree que ya funciona: se comprueba con el ticket real. Si vuelve a fallar, el bot lo manda
+        # al doctor otra vez con el error nuevo (hasta MAX_POR_TICKET) y luego avisa al operador.
+        reintentar_para_verificar(db, ticket_id, sid)
     if estado == "aplicado":
         avisar("Arreglado solo", resumen[:900] + "\n\nYa se aplicó y el ticket se reintenta solo.",
                pr, "low")
