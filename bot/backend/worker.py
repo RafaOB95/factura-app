@@ -1355,7 +1355,7 @@ def revisar_atorados(conn, limite: int = 1) -> None:
                -- una pregunta del portal que quedó para el cliente (de antes de que dejáramos de preguntarle)
                or (t.estado = 'requiere_usuario' and t.pregunta is not null and not coalesce(t.falta_codigo, false)))
           and t.actualizado > now() - interval '7 days'
-          and not (t.datos ? 'sin_factura')
+          and not (t.datos ? 'sin_factura') and not (t.datos ? 'solicitud_correo')
           -- vigilante: lleva 1 h sin moverse y el doctor no lo ha visto en esa hora
           and t.actualizado < now() - interval '1 hour'
           and coalesce(t.proximo_intento, t.actualizado) < now()
@@ -1409,7 +1409,8 @@ def vigia(conn) -> None:
               t.datos->>'aviso_operador' aviso
             from tickets t
             where t.estado in ('rechazado', 'manual', 'error', 'requiere_usuario')
-              and not (t.datos ? 'sin_factura') and t.actualizado > now() - interval '14 days'""").fetchall()
+              and not (t.datos ? 'sin_factura') and not (t.datos ? 'solicitud_correo')
+              and t.actualizado > now() - interval '14 days'""").fetchall()
     for t in filas:
         nombre = t["comercio"] or "Un ticket"
         espera_persona = t["falta_codigo"] or t["celular"]
@@ -1490,6 +1491,40 @@ def asegurar_llaves_avisos(conn) -> None:
                      (f"{type(e).__name__}: {str(e)[:300]}",))
 
 
+MENSAJE_PEDIDA = ("{comercio} factura por correo: ya le pedimos tu factura a su correo de facturación. "
+                  "En cuanto la manden, te llega a tu correo y la ves aquí.")
+
+
+def pedir_por_correo(conn) -> None:
+    """Comercios que facturan por correo (datos.solicitud_correo.estado = 'pendiente'): se les manda la solicitud
+    con la foto y los datos fiscales; la respuesta llega al buzón y correo.revisar la registra. Si en 3 días no
+    contestan, un aviso al operador (una vez)."""
+    almacen = desde_entorno()
+    for t in conn.execute("""select * from tickets where datos->'solicitud_correo'->>'estado' = 'pendiente'
+                             limit 3""").fetchall():
+        sol = t["datos"]["solicitud_correo"]
+        perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
+        responder = correo.enviar_solicitud(t, perfil, sol["a"], fotos_del_ticket(almacen, t))
+        sol = {**sol, "estado": "enviada", "enviada": time.strftime("%Y-%m-%d %H:%M"), "responder_a": responder}
+        conn.execute("""update tickets set estado = 'manual', mensaje = %s,
+                          datos = (datos - 'sin_factura') || jsonb_build_object('solicitud_correo', %s::jsonb)
+                        where id = %s""",
+                     (MENSAJE_PEDIDA.format(comercio=t["datos"].get("comercio") or "Este comercio"),
+                      json.dumps(sol), t["id"]))
+        print(f"[correo] solicitud de factura enviada a {sol['a']} por {str(t['id'])[:8]}", flush=True)
+    ops = operadores(conn)
+    for t in conn.execute("""select id, datos->>'comercio' comercio, datos->'solicitud_correo'->>'a' a from tickets
+                             where estado = 'manual' and datos->'solicitud_correo'->>'estado' = 'enviada'
+                               and actualizado < now() - interval '3 days' and not (datos ? 'aviso_operador')
+                          """).fetchall():
+        for uid in ops:
+            avisos.avisar_usuario(conn, uid, f"{t['comercio'] or 'Un comercio'}: no contesta el correo",
+                                  f"Le pedimos la factura a {t['a']} hace 3 días y no ha respondido.",
+                                  t["id"], accion="abrir", urgente=False)
+        conn.execute("update tickets set datos = datos || jsonb_build_object('aviso_operador', now()::text) "
+                     "where id = %s", (t["id"],))
+
+
 def revisar_correo(conn) -> None:
     if not correo.disponible():
         return
@@ -1502,6 +1537,10 @@ def revisar_correo(conn) -> None:
     n = correo.revisar(conn, desde_entorno(), log=lambda m: print(m, flush=True))
     if n:
         print(f"[correo] {n} factura(s) del correo", flush=True)
+    try:
+        pedir_por_correo(conn)
+    except Exception as e:
+        print(f"[correo] solicitud: {e}", flush=True)
     try:
         correo.enviar_pendientes(conn, desde_entorno(), log=lambda m: print(m, flush=True))
     except Exception as e:

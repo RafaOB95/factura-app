@@ -280,3 +280,60 @@ def enviar_pendientes(conn, almacen, log=print, limite: int = 5) -> int:
             log(f"[correo] factura {f['uuid_sat'][:8]} enviada al cliente")
             enviados += 1
     return enviados
+
+
+# --------------------------------------------------------------------------- pedir la factura por correo
+
+REGIMENES = {"601": "General de Ley Personas Morales", "605": "Sueldos y Salarios", "606": "Arrendamiento",
+             "612": "Personas Físicas con Actividades Empresariales y Profesionales", "616": "Sin obligaciones fiscales",
+             "621": "Incorporación Fiscal", "626": "Régimen Simplificado de Confianza"}
+CORREO_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+FORMAS_PAGO = {"01": "Efectivo", "02": "Cheque", "03": "Transferencia", "04": "Tarjeta de crédito",
+               "05": "Monedero electrónico", "28": "Tarjeta de débito"}
+
+
+def texto_solicitud(t: dict, perfil: dict, responder_a: str) -> tuple[str, str]:
+    """Correo al comercio: datos del ticket y fiscales en palabras; que respondan a este mismo correo
+    (el Reply-To es la dirección de recepción del perfil)."""
+    from facturador.motor import USOS_CFDI
+    d = t.get("datos") or {}
+    comercio = d.get("comercio") or "su negocio"
+    total = f"${float(t['total']):,.2f}" if t.get("total") is not None else ""
+    lineas = [f"Fecha de compra: {t.get('fecha_compra') or d.get('fecha') or ''}", f"Total: {total}"]
+    for k, et in (("folio", "Folio / ticket"), ("sucursal", "Sucursal")):
+        if d.get(k):
+            lineas.append(f"{et}: {d[k]}")
+    if d.get("forma_pago_sat"):
+        lineas.append(f"Forma de pago: {FORMAS_PAGO.get(str(d['forma_pago_sat']), d['forma_pago_sat'])}")
+    reg, uso = str(perfil.get("regimen") or ""), str(t.get("uso_cfdi") or "G03")
+    asunto = f"Solicitud de factura - ticket del {t.get('fecha_compra') or ''} por {total}".strip()
+    texto = (f"Buen día,\n\nPor medio de este correo solicito la factura de mi consumo en {comercio}. "
+             "Adjunto la foto del ticket.\n\n" + "\n".join(lineas) +
+             "\n\nDatos fiscales:\n"
+             f"RFC: {perfil.get('rfc')}\nNombre / razón social: {perfil.get('nombre')}\n"
+             f"Código postal: {perfil.get('cp')}\nRégimen fiscal: {reg} - {REGIMENES.get(reg, '')}\n"
+             f"Uso del CFDI: {uso} - {USOS_CFDI.get(uso, '')}\n\n"
+             "Les agradeceré enviarla respondiendo a este correo.\n\n"
+             f"Gracias,\n{perfil.get('nombre')}\n")
+    return asunto, texto
+
+
+def enviar_solicitud(t: dict, perfil: dict, destino: str, fotos: list[bytes]) -> str:
+    """Manda la solicitud al comercio; las respuestas van a la dirección de recepción del perfil."""
+    usuario = os.environ["CORREO_USUARIO"]
+    responder = direccion_recepcion(t["perfil_id"]) or usuario
+    asunto, texto = texto_solicitud(t, perfil, responder)
+    m = EmailMessage()
+    m["From"] = f"{perfil.get('nombre') or 'Factura'} <{usuario}>"
+    m["To"] = destino
+    m["Reply-To"] = responder
+    m["Subject"] = asunto
+    m.set_content(texto)
+    for i, b in enumerate(fotos):
+        m.add_attachment(b, maintype="image", subtype="jpeg", filename=f"ticket_{i + 1}.jpg")
+    with smtplib.SMTP_SSL(os.environ.get("CORREO_SMTP", "smtp.gmail.com"), 465, timeout=30) as s:
+        s.login(usuario, os.environ["CORREO_CLAVE"])
+        s.send_message(m)
+    return responder

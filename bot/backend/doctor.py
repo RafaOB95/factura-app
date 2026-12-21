@@ -79,6 +79,9 @@ Material:
   o escribiendo a <correo impreso en el ticket>.»). Usa solo datos impresos en el ticket o de la página oficial.
   Nada técnico (nada de bot, portal bloqueado, recetas, IA). NO cierres portales que bloquean bots (firewall,
   «Web Page Blocked», Cloudflare…): esos los manejamos nosotros.
+  Si el negocio factura POR CORREO y el ticket (o su página oficial) trae la dirección, agrega
+  "correo": "<dirección exacta>" (revísala en la foto con zoom, letra por letra): yo le mando la solicitud con la
+  foto y los datos fiscales y su respuesta se registra sola.
 - SIEMPRE entra al portal con explorar antes de concluir algo: no supongas desde el escritorio. Si el portal
   rechaza un dato, prueba ahí mismo las lecturas posibles (solo validar) hasta dar con la buena. Si el comercio
   es nuevo o no tiene receta, recorre el portal, APRENDE el flujo y escribe la receta para que la próxima vez
@@ -315,11 +318,26 @@ def _leer_cierre(ruta: Path) -> dict:
     motivo, mensaje = str(d.get("motivo") or "").strip(), " ".join(str(d.get("mensaje") or "").split())
     if motivo not in MOTIVOS_CIERRE or not (10 <= len(mensaje) <= 400) or PALABRAS_INTERNAS.search(mensaje):
         return {}
-    return {"motivo": motivo, "mensaje": mensaje}
+    salida = {"motivo": motivo, "mensaje": mensaje}
+    dir_ = str(d.get("correo") or "").strip()
+    if motivo == "por_correo" and re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", dir_):
+        salida["correo"] = dir_.lower()
+    return salida
 
 
 def _aplicar_cierre(db: str, ticket_id: str, cierre: dict) -> bool:
-    """Solo tickets atorados y nunca los de portales que bloquean bots (esos van por el celular / operador)."""
+    """Solo tickets atorados y nunca los de portales que bloquean bots (esos van por el celular / operador).
+    Si factura por correo y hay dirección: en vez de cerrar, se le pide la factura al comercio (worker)."""
+    if cierre.get("correo") and os.environ.get("CORREO_USUARIO"):
+        with psycopg.connect(db, autocommit=True) as c:
+            fila = c.execute("""update tickets set estado = 'manual', mensaje = 'pidiendo la factura por correo',
+                                  datos = datos || jsonb_build_object('solicitud_correo',
+                                          jsonb_build_object('a', %s::text, 'estado', 'pendiente')),
+                                  tomado_por = null, tomado_hasta = null
+                                where id = %s and estado in ('manual', 'error', 'rechazado', 'requiere_usuario')
+                                  and not (datos ? 'en_celular') returning id""",
+                             (cierre["correo"], ticket_id)).fetchone()
+        return bool(fila)
     with psycopg.connect(db, autocommit=True) as c:
         fila = c.execute("""update tickets set estado = 'rechazado', mensaje = %s,
                               datos = datos || jsonb_build_object('sin_factura', %s::jsonb),

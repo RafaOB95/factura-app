@@ -46,3 +46,25 @@ def test_direccion_recepcion(monkeypatch):
     assert not es_del_buzon("cliente@hotmail.com")
     monkeypatch.delenv("CORREO_USUARIO")
     assert direccion_recepcion("x") is None
+
+
+def test_texto_solicitud():
+    from backend.correo import texto_solicitud
+    t = {"total": 230, "fecha_compra": "2026-12-08", "uso_cfdi": "G03",
+         "datos": {"comercio": "Heladería", "forma_pago_sat": "01"}}
+    p = {"rfc": "PEGJ800101AB1", "nombre": "JUAN PEREZ", "cp": "01000", "regimen": "612"}
+    asunto, texto = texto_solicitud(t, p, "buzon+abc@gmail.com")
+    assert "$230.00" in asunto and "PEGJ800101AB1" in texto and "respondiendo a este correo" in texto
+    assert "Actividades Empresariales" in texto and "Efectivo" in texto and "Gastos en general" in texto
+
+
+def test_cierre_por_correo(tmp_path):
+    import json
+    from backend.doctor import _leer_cierre
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps({"motivo": "por_correo", "mensaje": "La heladería factura por correo, te avisamos.",
+                             "correo": "Facturas@Ejemplo.com.mx"}))
+    assert _leer_cierre(f)["correo"] == "facturas@ejemplo.com.mx"
+    f.write_text(json.dumps({"motivo": "por_correo", "mensaje": "La heladería factura por correo, te avisamos.",
+                             "correo": "no es correo"}))
+    assert "correo" not in _leer_cierre(f)
