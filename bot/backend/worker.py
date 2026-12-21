@@ -217,7 +217,14 @@ def guardar_aprendida(conn, t: dict, c: dict, receta: dict, nombre: str | None) 
     dominio = agente._dominio(receta.get("portal"))
     nombre = nombre or receta.get("nombre_comercio") or c.get("nombre") or dominio or "Comercio"
     receta["nombre_comercio"] = nombre
-    clave = c.get("clave") or _slug(dominio or nombre)
+    clave = c.get("clave")
+    if not clave and dominio:
+        # Mismo portal ya registrado con otro nombre: se reusa ese comercio en vez de crear un duplicado
+        for otro in conn.execute("select clave, dominio from comercios where activo and dominio is not null").fetchall():
+            if dominio_coincide(dominio, otro["dominio"]) or dominio_coincide(otro["dominio"], dominio):
+                clave = otro["clave"]
+                break
+    clave = clave or _slug(dominio or nombre)
     alias = sorted({a for a in (nombre.lower(), dominio) if a})
     conn.execute("""insert into comercios (clave, nombre, alias, modo, receta_json, origen, dominio)
                     values (%s, %s, %s, 'auto', %s, 'agente', %s)
@@ -1279,7 +1286,7 @@ def ciclo(pausa: float, una_vez: bool = False) -> None:
 
 def al_arrancar() -> None:
     """Después de una actualización: comercios nuevos del catálogo y tickets que esperaban una corrección."""
-    from .sembrar_comercios import agregar_nuevos
+    from .sembrar_comercios import agregar_nuevos, unificar
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
         try:
             avisos.asegurar_llaves(conn)
@@ -1289,6 +1296,8 @@ def al_arrancar() -> None:
             n = agregar_nuevos(conn)
             if n:
                 print(f"[inicio] {n} comercio(s) nuevo(s) del catálogo", flush=True)
+            for viejo, nuevo in unificar(conn):
+                print(f"[inicio] comercio {viejo} unificado en {nuevo}", flush=True)
         except Exception as e:
             print(f"[inicio] catálogo: {e}", flush=True)
         atender_pedidos_doctor(conn)

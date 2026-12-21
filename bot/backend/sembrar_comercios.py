@@ -81,6 +81,41 @@ def agregar_nuevos(conn) -> int:
     return n
 
 
+def _mismo_dominio(a: str | None, b: str | None) -> bool:
+    a, b = (a or "").lower().strip("."), (b or "").lower().strip(".")
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+def duplicados(comercios: list[dict]) -> list[tuple[str, str]]:
+    """(clave sobrante, clave que se queda) para comercios activos que son el mismo portal.
+    Se queda el del catálogo con receta escrita; el sobrante es el que dio de alta el agente o la sonda
+    con otro nombre (p. ej. «McDonald's» del agente y «mcdonalds» del doctor, 20/dic/2026)."""
+    buenos = [c for c in comercios if c.get("activo") and c.get("receta") and c.get("dominio")]
+    pares = []
+    for c in comercios:
+        if not c.get("activo") or c.get("receta") or not c.get("dominio"):
+            continue
+        for b in buenos:
+            if b["clave"] != c["clave"] and _mismo_dominio(c["dominio"], b["dominio"]):
+                pares.append((c["clave"], b["clave"]))
+                break
+    return pares
+
+
+def unificar(conn) -> list[tuple[str, str]]:
+    """Junta en un solo comercio los registros duplicados del mismo portal: los tickets pasan al que tiene
+    receta escrita y el sobrante se desactiva (no se borra)."""
+    filas = conn.execute("select clave, receta, dominio, activo from comercios").fetchall()
+    filas = [f if isinstance(f, dict) else dict(zip(("clave", "receta", "dominio", "activo"), f)) for f in filas]
+    pares = duplicados(filas)
+    for viejo, nuevo in pares:
+        conn.execute("update tickets set comercio_clave = %s where comercio_clave = %s", (nuevo, viejo))
+        conn.execute("update comercios set activo = false where clave = %s", (viejo,))
+        conn.execute("""update comercios n set alias = (select array_agg(distinct a) from unnest(n.alias || v.alias) a)
+                        from comercios v where n.clave = %s and v.clave = %s""", (nuevo, viejo))
+    return pares
+
+
 if __name__ == "__main__":
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         print(f"{sembrar(conn)} comercios cargados")
