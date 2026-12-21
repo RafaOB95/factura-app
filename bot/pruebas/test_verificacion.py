@@ -113,7 +113,7 @@ def test_cp_de_sucursal_y_aviso_no_bloquean():
              "Seleccione los productos ... Total: 794.00\n"
              "El Palacio de Hierro, S.A. de C.V., con domicilio ubicado en: Durango No. 230 Col. Roma, "
              "Delegación Cuauhtémoc, Ciudad de México, C.P. 06700, realiza el tratamiento")
-    problemas, _ = revisar_confirmacion(texto, {"rfc": "OIGR640504F97", "cp": "01430", "nombre": "X"}, {"total": 794})
+    problemas, _ = revisar_confirmacion(texto, {"rfc": "PEGJ800101AB1", "cp": "01430", "nombre": "X"}, {"total": 794})
     assert problemas == []
 
 
