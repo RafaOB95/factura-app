@@ -160,7 +160,7 @@ def test_codigo_js_con_llaves_no_es_un_dato():
 def test_numero_de_orden_no_es_rfc():
     import lector
     assert lector.buscar_rfcs("#orden 111226-P-0004".upper()) == []
-    assert lector.buscar_rfcs("RFC OIGR640504F97") == ["OIGR640504F97"]
+    assert lector.buscar_rfcs("RFC PEGJ800101AB1") == ["PEGJ800101AB1"]
     assert lector.buscar_rfcs("R.F.C.: PPL-961114-GZ1") == ["PPL961114GZ1"]
 
 

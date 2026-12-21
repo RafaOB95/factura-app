@@ -1487,6 +1487,21 @@ def asegurar_llaves_avisos(conn) -> None:
                      (f"{type(e).__name__}: {str(e)[:300]}",))
 
 
+def revisar_correo(conn) -> None:
+    from . import correo
+    if not correo.disponible():
+        return
+    reciente = conn.execute("""select 1 from app_config where clave = 'correo_ultima'
+                               and valor::timestamptz > now() - interval '5 minutes'""").fetchone()
+    if reciente:
+        return
+    conn.execute("""insert into app_config (clave, valor) values ('correo_ultima', now()::text)
+                    on conflict (clave) do update set valor = excluded.valor""")
+    n = correo.revisar(conn, desde_entorno(), log=lambda m: print(m, flush=True))
+    if n:
+        print(f"[correo] {n} factura(s) del correo", flush=True)
+
+
 def latido() -> None:
     """Señal de vida: si deja de llegar, Supabase avisa al celular (ver sql/2026-12-11_doctor.sql).
     De paso atiende las revisiones pedidas al doctor (cada minuto, sin esperar a un reinicio)."""
@@ -1504,6 +1519,10 @@ def latido() -> None:
                 vigia(conn)
             except Exception as e:
                 print(f"[vigía] {e}", flush=True)
+            try:   # facturas que el portal solo manda por correo (cada 5 min)
+                revisar_correo(conn)
+            except Exception as e:
+                print(f"[correo] {e}", flush=True)
             try:   # fotos de tickets atorados, para revisarlas desde la base en caso de duda
                 from .almacen import desde_entorno
                 from .revision import copiar_pendientes
