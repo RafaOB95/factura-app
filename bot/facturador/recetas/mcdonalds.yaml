@@ -1,0 +1,34 @@
+# McDonald's (facturacionmcdonalds.com.mx, portal Emite) — verificado en el portal real el 20/dic/2026 con el
+# ticket de Santa Fe (sin emitir):
+# - Pide restaurante (4 dígitos = «sucursal»), ticket SIN ceros a la izquierda (000000235 → 235), «Reg.» (caja),
+#   fecha (calendario: clic en el día del mes) e importe total. Con eso habilita los datos del receptor.
+# - Al escribir el RFC sale solo el cuadro «Confirma tus datos» (nombre, CP y régimen vienen del RFC y quedan
+#   bloqueados); hay que dar «Mis datos son correctos». El régimen NO se selecciona (está deshabilitado).
+# - Después se habilita «Realizar facturación» (#facturar), que emite.
+# - SIN VERIFICAR: la pantalla posterior a emitir y el calendario de meses anteriores.
+nombre: mcdonalds
+estado: borrador
+variables:
+  url: https://www.facturacionmcdonalds.com.mx/
+pasos:
+  - ir: "{url}"
+  - llenar:
+      "#number_store": "{ticket.sucursal}"
+      "#num_ticket": "{ticket.orden}"
+      "#num_caja": "{ticket.reg}"
+      "#total_ticket": "{ticket.total|monto2}"
+  - clic: "#fecha_ticket"
+  - clic: "texto={ticket.fecha|dia}"
+  - esperar: 2
+  - llenar:
+      "#tax_id_receiver": "{perfil.rfc}"
+      "#name_receiver": "{perfil.nombre}"
+      "#cp_client": "{perfil.cp}"
+      "#email_receiver": "{perfil.correo}"
+  - esperar_texto: ["Mis datos son correctos"]
+  - clic: "#id_accept_confirm"
+  - esperar: 2
+emitir:
+  - clic: "#facturar"
+  - esperar: 8
+  - descargar_auto: {}

@@ -159,6 +159,12 @@ parco:                # Recibos digitales de Parco (cdn.parcoapp.com) → factur
   receta: parco
   modo: auto
 
+mcdonalds:            # Portal Emite facturacionmcdonalds.com.mx (verificado 20/dic/2026)
+  alias: [mcdonalds, mcdonald's, restaurantes admx]
+  dominio: facturacionmcdonalds.com.mx
+  receta: mcdonalds
+  modo: auto
+
 oxxo_gas:
   alias: [oxxo gas]
   modo: asistido
