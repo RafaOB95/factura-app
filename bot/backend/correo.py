@@ -107,6 +107,13 @@ def elegir_ticket(f: dict, candidatos: list[dict], rfc_perfil: str) -> dict | No
     return mismos[0] if len(mismos) == 1 else None
 
 
+def _estado(conn, texto: str) -> None:
+    """Para revisar desde la base que el buzón funciona (app_config 'correo_estado')."""
+    conn.execute("""insert into app_config (clave, valor) values ('correo_estado', %s)
+                    on conflict (clave) do update set valor = excluded.valor""",
+                 (f"{texto} · {__import__('datetime').datetime.now():%Y-%m-%d %H:%M}",))
+
+
 def carpeta_todos(im) -> str:
     """«Todos los correos» de Gmail, en el idioma que tenga la cuenta (marca \\All)."""
     typ, filas = im.list()
@@ -132,7 +139,12 @@ def revisar(conn, almacen, log=print) -> int:
     nuevos = 0
     im = imaplib.IMAP4_SSL(IMAP)
     try:
-        im.login(usuario, os.environ["CORREO_CLAVE"])
+        try:
+            im.login(usuario, os.environ["CORREO_CLAVE"])
+        except imaplib.IMAP4.error as e:
+            _estado(conn, f"error: no pude entrar al buzón ({str(e)[:120]})")
+            raise
+        _estado(conn, "ok")
         im.select(carpeta_todos(im), readonly=True)
         for p in perfiles:
             typ, ids = im.uid("search", None, "X-GM-RAW", f'"to:{p["correo"]} has:attachment newer_than:{DIAS}d"')
