@@ -7,6 +7,8 @@ Se puede correr las veces que sea: actualiza lo que ya existe.
 
 import json
 import os
+import re
+import unicodedata
 from pathlib import Path
 
 import psycopg
@@ -81,37 +83,88 @@ def agregar_nuevos(conn) -> int:
     return n
 
 
+# Plataformas que facturan para MUCHOS comercios con el mismo sitio: ahí el dominio no identifica al comercio
+# (solo el RFC). Se usan para no juntar dos negocios distintos.
+PLATAFORMAS_COMPARTIDAS = ("parrot.rest", "arkios.tax", "interfactura.com", "emite.mx", "cfdinova.com.mx",
+                           "facturasdeprisa.com", "efectifactura.com")
+_SOCIEDAD = re.compile(r"\b(s\.?\s?a\.?\s?p?\.?\s?i?\.?\s?(de)?\s?c\.?\s?v\.?|s\.?\s?de\s?r\.?\s?l\.?(\s?de\s?c\.?\s?v\.?)?"
+                       r"|s\.?\s?c\.?)(?=\s|$)")
+
+
+def limpiar_nombre(s: str | None) -> str:
+    """«McDONALD'S, S.A. de C.V.» → «mcdonalds»: sin acentos, mayúsculas, apóstrofes ni razón social.
+    Las demás puntuaciones quedan como espacio para comparar palabras completas."""
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"['’`´]", "", s)
+    s = _SOCIEDAD.sub(" ", s)
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def es_compartido(dominio: str | None) -> bool:
+    d = (dominio or "").lower()
+    return any(d == p or d.endswith("." + p) or p in d for p in PLATAFORMAS_COMPARTIDAS)
+
+
 def _mismo_dominio(a: str | None, b: str | None) -> bool:
     a, b = (a or "").lower().strip("."), (b or "").lower().strip(".")
     return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
 
 
+def mismo_comercio(a: dict, b: dict) -> bool:
+    """Mismo negocio si comparten RFC, o el mismo portal propio (no una plataforma compartida)."""
+    ra, rb = set(a.get("rfcs") or []), set(b.get("rfcs") or [])
+    if ra and rb:
+        return bool(ra & rb)   # ambos con RFC: manda el RFC (franquicias distintas tienen RFC distinto)
+    return (_mismo_dominio(a.get("dominio"), b.get("dominio"))
+            and not es_compartido(a.get("dominio")) and not es_compartido(b.get("dominio")))
+
+
 def duplicados(comercios: list[dict]) -> list[tuple[str, str]]:
-    """(clave sobrante, clave que se queda) para comercios activos que son el mismo portal.
-    Se queda el del catálogo con receta escrita; el sobrante es el que dio de alta el agente o la sonda
-    con otro nombre (p. ej. «McDonald's» del agente y «mcdonalds» del doctor, 20/dic/2026)."""
-    buenos = [c for c in comercios if c.get("activo") and c.get("receta") and c.get("dominio")]
+    """(clave sobrante, clave que se queda) para comercios activos que son el mismo negocio.
+    Se queda el que tiene receta escrita; el sobrante es el que dio de alta el agente o la sonda con otro nombre
+    (p. ej. «McDonald's» del agente y «mcdonalds» del doctor, 20/dic/2026)."""
+    activos = [c for c in comercios if c.get("activo")]
+    buenos = [c for c in activos if c.get("receta")]
     pares = []
-    for c in comercios:
-        if not c.get("activo") or c.get("receta") or not c.get("dominio"):
+    for c in activos:
+        if c.get("receta"):
             continue
         for b in buenos:
-            if b["clave"] != c["clave"] and _mismo_dominio(c["dominio"], b["dominio"]):
+            if b["clave"] != c["clave"] and mismo_comercio(c, b):
                 pares.append((c["clave"], b["clave"]))
                 break
     return pares
 
 
+def dudosos(comercios: list[dict]) -> list[tuple[str, str]]:
+    """Parejas con el mismo nombre limpio que NO se juntan solas (distinto RFC o portal): las revisa una persona."""
+    activos = [c for c in comercios if c.get("activo") and limpiar_nombre(c.get("nombre"))]
+    vistos, salida = {}, []
+    for c in activos:
+        n = limpiar_nombre(c["nombre"]).replace(" ", "")
+        if n in vistos and not mismo_comercio(vistos[n], c):
+            salida.append((vistos[n]["clave"], c["clave"]))
+        vistos.setdefault(n, c)
+    return salida
+
+
+def _filas(conn) -> list[dict]:
+    cols = ("clave", "nombre", "rfcs", "receta", "dominio", "activo")
+    filas = conn.execute(f"select {', '.join(cols)} from comercios").fetchall()
+    return [f if isinstance(f, dict) else dict(zip(cols, f)) for f in filas]
+
+
 def unificar(conn) -> list[tuple[str, str]]:
-    """Junta en un solo comercio los registros duplicados del mismo portal: los tickets pasan al que tiene
-    receta escrita y el sobrante se desactiva (no se borra)."""
-    filas = conn.execute("select clave, receta, dominio, activo from comercios").fetchall()
-    filas = [f if isinstance(f, dict) else dict(zip(("clave", "receta", "dominio", "activo"), f)) for f in filas]
-    pares = duplicados(filas)
+    """Junta en un solo comercio los registros duplicados del mismo negocio: los tickets pasan al que tiene
+    receta escrita, se le suman los alias y RFC del otro, y el sobrante se desactiva (no se borra)."""
+    pares = duplicados(_filas(conn))
     for viejo, nuevo in pares:
         conn.execute("update tickets set comercio_clave = %s where comercio_clave = %s", (nuevo, viejo))
         conn.execute("update comercios set activo = false where clave = %s", (viejo,))
-        conn.execute("""update comercios n set alias = (select array_agg(distinct a) from unnest(n.alias || v.alias) a)
+        conn.execute("""update comercios n set
+                          alias = (select array_agg(distinct a) from unnest(n.alias || v.alias) a),
+                          rfcs = (select array_agg(distinct r) from unnest(coalesce(n.rfcs, '{}') || coalesce(v.rfcs, '{}')) r),
+                          dominio = coalesce(n.dominio, v.dominio)
                         from comercios v where n.clave = %s and v.clave = %s""", (nuevo, viejo))
     return pares
 
