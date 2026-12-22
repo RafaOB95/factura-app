@@ -68,3 +68,27 @@ def test_cierre_por_correo(tmp_path):
     f.write_text(json.dumps({"motivo": "por_correo", "mensaje": "La heladería factura por correo, te avisamos.",
                              "correo": "no es correo"}))
     assert "correo" not in _leer_cierre(f)
+
+
+def test_texto_de_corta_la_cita():
+    from email.message import EmailMessage
+    from backend.correo import texto_de
+    m = EmailMessage()
+    m.set_content("¿Nos confirma su régimen fiscal?\n\nEl lun, 21 dic 2026 a las 16:24, Juan escribió:\n> Buen día\n> RFC: X")
+    t = texto_de(m)
+    assert "régimen" in t and "Buen día" not in t
+
+
+def test_clasificar_usa_solo_datos(monkeypatch):
+    from backend import correo
+    from facturador import lector_ia
+    visto = {}
+
+    def falso(prompt, esquema, tipo="correo"):
+        visto["prompt"] = prompt
+        return {"tipo": "pregunta", "pregunta": "régimen", "respuesta": "Es 612.", "falta": ""}
+    monkeypatch.setattr(lector_ia, "json_texto", falso)
+    c = correo.clasificar("¿Cuál es su régimen?", {"total": 230, "uso_cfdi": "G03", "datos": {"forma_pago_sat": "01"}},
+                          {"rfc": "PEGJ800101AB1", "nombre": "JUAN", "cp": "01000", "regimen": "612"})
+    assert c["tipo"] == "pregunta" and c["respuesta"] == "Es 612."
+    assert "PEGJ800101AB1" in visto["prompt"] and "Efectivo" in visto["prompt"]
