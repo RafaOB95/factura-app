@@ -29,7 +29,7 @@ import httpx
 import psycopg
 from psycopg.rows import dict_row
 
-from facturador import motor, agente, cruce
+from facturador import motor, agente, cruce, celular
 from . import avisos, cfdi, correo, doctor, revision
 from .almacen import desde_entorno
 from .sembrar_comercios import limpiar_nombre, mismo_comercio
@@ -1356,6 +1356,7 @@ def revisar_atorados(conn, limite: int = 1) -> None:
                or (t.estado = 'requiere_usuario' and t.pregunta is not null and not coalesce(t.falta_codigo, false)))
           and t.actualizado > now() - interval '7 days'
           and not (t.datos ? 'sin_factura') and not (t.datos ? 'solicitud_correo')
+          and not (t.datos ? 'bloqueo_antibot')
           -- vigilante: lleva 1 h sin moverse y el doctor no lo ha visto en esa hora
           and t.actualizado < now() - interval '1 hour'
           and coalesce(t.proximo_intento, t.actualizado) < now()
@@ -1387,6 +1388,22 @@ def vigia(conn) -> None:
     unificar_al_dia(conn, ops)
     if not ops:
         return
+    # 5) portal que bloquea bots (lo marcó el doctor): un solo aviso con los datos para hacerlo a mano
+    for t in conn.execute("""select * from tickets where datos ? 'bloqueo_antibot' and not (datos ? 'aviso_bloqueo')
+                             and estado in ('manual', 'rechazado', 'error', 'requiere_usuario')""").fetchall():
+        perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone() or {}
+        p = {**perfil, "uso_cfdi": t["uso_cfdi"],
+             "correo": correo.direccion_recepcion(t["perfil_id"]) or perfil.get("correo")}
+        datos_ = "; ".join(f"{k}: {v}" for k, v in celular.datos_para_copiar(t["datos"], p)
+                           if k not in ("RFC", "Nombre", "Código postal", "Régimen"))
+        nombre = t["datos"].get("comercio") or "Un comercio"
+        for uid in ops:
+            avisos.avisar_usuario(conn, uid, f"{nombre}: el portal bloquea al bot",
+                                  f"Hay que facturarlo a mano. {datos_[:200]}. {VELO_CON_CLAUDE}",
+                                  t["id"], accion="abrir", urgente=False)
+        conn.execute("update tickets set datos = datos || jsonb_build_object('aviso_bloqueo', now()::text, "
+                     "'aviso_operador', now()::text) where id = %s", (t["id"],))
+        print(f"[vigía] bloqueo antibot: {str(t['id'])[:8]}", flush=True)
     # 4) en la cola sin que nadie lo tome desde hace >1 h (el bot está trabado o caído): aviso una vez cada 12 h
     for t in conn.execute("""select id, estado, datos->>'comercio' comercio from tickets
                              where estado in ('subido', 'leido', 'en_cola', 'procesando')
@@ -1426,7 +1443,7 @@ def vigia(conn) -> None:
         elif t["sesiones"] >= doctor.MAX_POR_TICKET and not t["corriendo"] and not t["aviso"]:
             titulo, cuerpo = (f"{nombre}: sin solución automática",
                               f"El doctor lo revisó {t['sesiones']} veces y no pudo. Qué pasó: "
-                              f"{(t['mensaje'] or 'sin detalle')[:150]}. Qué falta: revisarlo a mano en el portal.")
+                              f"{(t['mensaje'] or 'sin detalle')[:150]}. {VELO_CON_CLAUDE}")
         else:
             continue
         for uid in ops:
@@ -1434,6 +1451,9 @@ def vigia(conn) -> None:
         conn.execute("update tickets set datos = datos || jsonb_build_object('aviso_operador', now()::text) "
                      "where id = %s", (t["id"],))
         print(f"[vigía] aviso al operador: {str(t['id'])[:8]} {titulo}", flush=True)
+
+
+VELO_CON_CLAUDE = "No se puede de forma automática: revísalo con Claude."
 
 
 def unificar_al_dia(conn, ops: list) -> None:

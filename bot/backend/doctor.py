@@ -362,6 +362,17 @@ def _aplicar_correccion(db: str, ticket_id: str, correccion: dict) -> None:
                    json.dumps(cands, ensure_ascii=False), ticket_id))
 
 
+ANTIBOT = re.compile(r"cloudflare|you have been blocked|web page blocked|access denied|akamai|imperva|incapsula"
+                     r"|fortiweb|firewall|bloquea(?:n)? (?:al bot|el acceso|a los bots|bots)", re.I)
+
+
+def marcar_bloqueo(db: str, ticket_id: str) -> None:
+    with psycopg.connect(db, autocommit=True) as c:
+        c.execute("""update tickets set datos = datos || jsonb_build_object('bloqueo_antibot', true)
+                     where id = %s and estado in ('manual', 'rechazado', 'error', 'requiere_usuario')""",
+                  (ticket_id,))
+
+
 def reintentar_para_verificar(db: str, ticket_id: str, sid) -> bool:
     """Vuelve a poner el ticket en la cola tras una sesión que no cambió nada. No toca tickets que esperan a una
     persona (código, celular) ni los que ya intentaron emitir sin confirmar si salió (eso lo decide el doctor)."""
@@ -530,7 +541,11 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
                 conn.execute("update tickets set datos = datos || %s::jsonb where datos->>'doctor_sesion' = %s",
                              (json.dumps({"doctor_pr": pr}), str(sid)))
 
-    if estado == "sin_cambios":
+    if estado == "sin_cambios" and ANTIBOT.search(resumen or ""):
+        # Portal que bloquea bots: reintentar no sirve (gastaba las 3 sesiones en minutos, Cinépolis 22/dic).
+        # Se marca y el vigía le manda UN aviso al operador con los datos para hacerlo a mano.
+        marcar_bloqueo(db, ticket_id)
+    elif estado == "sin_cambios":
         # El doctor cree que ya funciona: se comprueba con el ticket real. Si vuelve a fallar, el bot lo manda
         # al doctor otra vez con el error nuevo (hasta MAX_POR_TICKET) y luego avisa al operador.
         reintentar_para_verificar(db, ticket_id, sid)

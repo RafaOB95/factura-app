@@ -552,5 +552,5 @@ def atender_respuestas(conn, almacen, im, vistos: set, log=print) -> None:
                 sol = _sol(conn, t, estado="contestada", ultima=texto[:300])
                 _avisar_operador(conn, t, f"{nombre} contestó el correo",
                                  (f"Pide: {c['falta'] or c['pregunta']}. " if (c["falta"] or c["pregunta"]) else "")
-                                 + f"Dice: «{texto[:180]}»")
+                                 + f"Dice: «{texto[:150]}». No se puede de forma automática: revísalo con Claude.")
                 log(f"[correo] respuesta de {a} para el operador")
