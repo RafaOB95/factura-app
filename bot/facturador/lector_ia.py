@@ -229,3 +229,30 @@ def responder_pregunta(foto, motivo: str, campos: list[dict], datos: dict, captu
             continue   # una opción que no existe es un invento
         out[c.get("sel") or c.get("etiqueta")] = v
     return out
+
+
+def json_texto(texto: str, esquema: dict, tipo: str = "correo", correr=subprocess.run) -> dict:
+    """Pregunta de solo texto con respuesta en JSON (esquema). Modelo chico: es clasificar y redactar corto."""
+    from . import uso_ia
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        import anthropic
+        modelo = os.environ.get("CORREO_MODELO", "claude-haiku-5-5")
+        r = anthropic.Anthropic().messages.create(
+            model=modelo, max_tokens=600,
+            tools=[{"name": "respuesta", "description": "Respuesta", "input_schema": esquema}],
+            tool_choice={"type": "tool", "name": "respuesta"},
+            messages=[{"role": "user", "content": texto}])
+        uso_ia.de_usage_api(tipo, modelo, getattr(r, "usage", None))
+        return dict(next(b for b in r.content if getattr(b, "type", None) == "tool_use").input)
+    from .cliente_pro import _binario
+    modelo = os.environ.get("CORREO_MODELO_PRO", "haiku")
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = [_binario(), "-p", "--output-format", "json", "--json-schema", json.dumps(esquema),
+               "--model", modelo, "--permission-mode", "dontAsk"]
+        r = correr(cmd, input=texto, capture_output=True, text=True, timeout=180, cwd=tmp,
+                   env={k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"})
+    res = json.loads(r.stdout)
+    uso_ia.de_claude_code(tipo, modelo, res)
+    if res.get("is_error"):
+        raise RuntimeError(str(res.get("result"))[:300])
+    return res.get("structured_output") or json.loads(res.get("result") or "{}")
