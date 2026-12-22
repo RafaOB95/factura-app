@@ -21,3 +21,9 @@ def test_sin_archivo_o_roto(tmp_path):
 def test_el_doctor_puede_buscar_en_internet_y_ver_la_foto():
     fuente = open(doctor.__file__, encoding="utf-8").read()
     assert "WebSearch,WebFetch" in fuente and "ticket_1.jpg" in doctor.INSTRUCCIONES
+
+
+def test_antibot_en_resumen():
+    from backend.doctor import ANTIBOT
+    assert ANTIBOT.search("Cloudflare bloquea el acceso del bot: «Sorry, you have been blocked»")
+    assert not ANTIBOT.search("La receta ya existe y llega hasta antes de emitir.")
