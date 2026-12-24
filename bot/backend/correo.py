@@ -37,14 +37,11 @@ def disponible() -> bool:
     return bool(os.environ.get("CORREO_USUARIO") and os.environ.get("CORREO_CLAVE"))
 
 
-def direccion_recepcion(perfil_id) -> str | None:
-    """Dirección que el bot usa en los portales para ESTE perfil (el cliente no la ve ni la configura):
-    buzon+<8 caracteres del perfil>@dominio. El correo real del cliente queda en su perfil y ahí se le reenvía."""
+def direccion_recepcion(perfil_id=None) -> str | None:
+    """Dirección que el bot usa en los portales: el buzón tal cual (muchos portales rechazan «+alias», p. ej.
+    Sanborns 24/dic). A qué ticket va cada factura se sabe por su contenido (RFC del cliente, total, emisor)."""
     usuario = (os.environ.get("CORREO_USUARIO") or "").lower()
-    if "@" not in usuario or not perfil_id:
-        return None
-    local, dominio = usuario.split("@", 1)
-    return f"{local}+{str(perfil_id).replace('-', '')[:8]}@{dominio}"
+    return usuario if "@" in usuario else None
 
 
 def es_del_buzon(correo: str | None) -> bool:
@@ -156,7 +153,7 @@ def revisar(conn, almacen, log=print) -> int:
     if not perfiles:
         return 0
     fila = conn.execute("select valor from app_config where clave = 'correo_vistos'").fetchone()
-    vistos = set(json.loads(fila["valor"])) if fila else set()
+    vistos = dict.fromkeys(json.loads(fila["valor"])) if fila else {}
     nuevos = 0
     im = imaplib.IMAP4_SSL(IMAP)
     try:
@@ -167,51 +164,56 @@ def revisar(conn, almacen, log=print) -> int:
             raise
         _estado(conn, "ok")
         im.select(carpeta_todos(im), readonly=True)
-        for p in perfiles:
-            # La dirección de recepción del perfil (y la vieja +alias si alguien la puso a mano en el perfil)
-            direcciones = {direccion_recepcion(p["id"])} | ({p["correo"]} if es_del_buzon(p["correo"])
-                                                             and "+" in (p["correo"] or "") else set())
-            uids = []
-            for d_ in direcciones:
-                typ, ids = im.uid("search", None, "X-GM-RAW", f'"to:{d_} has:attachment newer_than:{DIAS}d"')
-                uids += ids[0].split() if typ == "OK" and ids and ids[0] else []
-            for uid in dict.fromkeys(uids):
-                typ, d = im.uid("fetch", uid, "(BODY.PEEK[])")
-                if typ != "OK" or not d or not isinstance(d[0], tuple):
-                    continue
-                msg = email.message_from_bytes(d[0][1])
-                clave = msg.get("Message-ID") or hashlib.sha1(d[0][1]).hexdigest()
-                if clave in vistos:
-                    continue
-                vistos.add(clave)
-                archivos = adjuntos(msg)
-                f = datos_factura(archivos)
-                if not f:
-                    continue
-                if conn.execute("select 1 from facturas where uuid_sat = %s", (f["uuid"],)).fetchone():
-                    continue
-                candidatos = conn.execute(
-                    """select t.id, t.user_id, t.total, t.datos->>'rfc_emisor' rfc_emisor from tickets t
-                       where t.perfil_id = %s and t.creado > now() - interval '90 days'
-                         and t.estado in ('facturado', 'manual', 'rechazado', 'error', 'requiere_usuario')
-                         and not (t.datos ? 'sin_factura') and not (t.datos ? 'adjuntos')
-                         and not exists (select 1 from facturas x where x.ticket_id = t.id)""",
-                    (p["id"],)).fetchall()
-                t = elegir_ticket(f, candidatos, p["rfc"])
-                if not t:
-                    log(f"[correo] factura {f['uuid'][:8]} sin ticket claro ({len(candidatos)} candidatos)")
-                    continue
-                base = f"tickets/{t['user_id']}/correo/{hashlib.sha1(clave.encode()).hexdigest()[:10]}"
-                rutas = [almacen.subir(f"{base}_{i}{'.xml' if n.lower().endswith('.xml') else '.pdf'}", b,
-                                       "application/xml" if n.lower().endswith(".xml") else "application/pdf")
-                         for i, (n, b) in enumerate(archivos)]
-                conn.execute("select set_config('app.quien', 'sistema:correo', false)")
-                conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
-                                  mensaje = 'guardando la factura que llegó por correo',
-                                  datos = datos || jsonb_build_object('adjuntos', %s::jsonb, 'por_correo', true)
-                                where id = %s""", (json.dumps(rutas), t["id"]))
-                log(f"[correo] factura {f['uuid'][:8]} → ticket {str(t['id'])[:8]}")
-                nuevos += 1
+        por_rfc = {(p["rfc"] or "").upper(): p for p in perfiles if p.get("rfc")}
+        # Todo correo con XML/PDF/ZIP que no mandamos nosotros; a qué perfil y ticket va lo dice la factura
+        typ, ids = im.uid("search", None, "X-GM-RAW",
+                          f'"has:attachment newer_than:{DIAS}d -from:me (filename:xml OR filename:zip OR filename:pdf)"')
+        for uid in (ids[0].split() if typ == "OK" and ids and ids[0] else []):
+            typ, d = im.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+            mid = (d[0][1].decode(errors="ignore").split(":", 1)[-1].strip()
+                   if typ == "OK" and d and isinstance(d[0], tuple) else "")
+            if mid and mid in vistos:
+                continue
+            typ, d = im.uid("fetch", uid, "(BODY.PEEK[])")
+            if typ != "OK" or not d or not isinstance(d[0], tuple):
+                continue
+            msg = email.message_from_bytes(d[0][1])
+            clave = msg.get("Message-ID") or hashlib.sha1(d[0][1]).hexdigest()
+            if clave in vistos:
+                continue
+            vistos[clave] = 1
+            archivos = adjuntos(msg)
+            f = datos_factura(archivos)
+            if not f:
+                continue
+            if conn.execute("select 1 from facturas where uuid_sat = %s", (f["uuid"],)).fetchone():
+                continue
+            p = por_rfc.get((f.get("receptor") or "").upper()) or next(
+                (q for r, q in por_rfc.items() if r and r in f.get("texto", "")), None)
+            if not p:
+                continue   # factura de alguien que no es cliente (p. ej. del dueño del buzón): no se toca
+            candidatos = conn.execute(
+                """select t.id, t.user_id, t.total, t.datos->>'rfc_emisor' rfc_emisor from tickets t
+                   where t.perfil_id = %s and t.creado > now() - interval '90 days'
+                     and t.estado in ('facturado', 'manual', 'rechazado', 'error', 'requiere_usuario')
+                     and not (t.datos ? 'sin_factura') and not (t.datos ? 'adjuntos')
+                     and not exists (select 1 from facturas x where x.ticket_id = t.id)""",
+                (p["id"],)).fetchall()
+            t = elegir_ticket(f, candidatos, p["rfc"])
+            if not t:
+                log(f"[correo] factura {f['uuid'][:8]} sin ticket claro ({len(candidatos)} candidatos)")
+                continue
+            base = f"tickets/{t['user_id']}/correo/{hashlib.sha1(clave.encode()).hexdigest()[:10]}"
+            rutas = [almacen.subir(f"{base}_{i}{'.xml' if n.lower().endswith('.xml') else '.pdf'}", b,
+                                   "application/xml" if n.lower().endswith(".xml") else "application/pdf")
+                     for i, (n, b) in enumerate(archivos)]
+            conn.execute("select set_config('app.quien', 'sistema:correo', false)")
+            conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                              mensaje = 'guardando la factura que llegó por correo',
+                              datos = datos || jsonb_build_object('adjuntos', %s::jsonb, 'por_correo', true)
+                            where id = %s""", (json.dumps(rutas), t["id"]))
+            log(f"[correo] factura {f['uuid'][:8]} → ticket {str(t['id'])[:8]}")
+            nuevos += 1
         try:
             atender_respuestas(conn, almacen, im, vistos, log=log)
         except Exception as e:
@@ -223,7 +225,7 @@ def revisar(conn, almacen, log=print) -> int:
             pass
         conn.execute("""insert into app_config (clave, valor) values ('correo_vistos', %s)
                         on conflict (clave) do update set valor = excluded.valor""",
-                     (json.dumps(sorted(vistos)[-2000:]),))
+                     (json.dumps(list(vistos)[-5000:]),))
     return nuevos
 
 
@@ -479,7 +481,7 @@ def _registrar(conn, almacen, t: dict, archivos: list, clave: str) -> None:
                     where id = %s""", (json.dumps(rutas), t["id"]))
 
 
-def atender_respuestas(conn, almacen, im, vistos: set, log=print) -> None:
+def atender_respuestas(conn, almacen, im, vistos: dict, log=print) -> None:
     """Respuestas a las solicitudes de factura: rebotes, links de descarga, preguntas y confirmaciones.
     (Las que traen la factura adjunta ya las registró revisar.)"""
     tickets = conn.execute("""select * from tickets where estado = 'manual'
@@ -500,7 +502,7 @@ def atender_respuestas(conn, almacen, im, vistos: set, log=print) -> None:
         for t in tickets:
             a = (t["datos"]["solicitud_correo"].get("a") or "").lower()
             if a and a in crudo:
-                vistos.add(clave)
+                vistos[clave] = 1
                 _sol(conn, t, estado="rebotada")
                 nombre = t["datos"].get("comercio") or "Un comercio"
                 _avisar_operador(conn, t, f"{nombre}: el correo rebotó",
@@ -525,7 +527,7 @@ def atender_respuestas(conn, almacen, im, vistos: set, log=print) -> None:
             clave = msg.get("Message-ID") or hashlib.sha1(d[0][1]).hexdigest()
             if clave in vistos:
                 continue
-            vistos.add(clave)
+            vistos[clave] = 1
             if datos_factura(adjuntos(msg)):
                 continue   # trae la factura: la registra revisar
             crudo = d[0][1].decode("utf-8", "ignore")

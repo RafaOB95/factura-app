@@ -41,8 +41,8 @@ def test_direccion_recepcion(monkeypatch):
     from backend.correo import direccion_recepcion, es_del_buzon
     monkeypatch.setenv("CORREO_USUARIO", "buzon@gmail.com")
     d = direccion_recepcion("cecc8138-0261-4908-83c7-49f19388a25c")
-    assert d == "buzon+cecc8138@gmail.com"
-    assert es_del_buzon(d) and es_del_buzon("buzon@gmail.com")
+    assert d == "buzon@gmail.com"           # sin «+»: hay portales que lo rechazan
+    assert es_del_buzon(d) and es_del_buzon("buzon+x@gmail.com")
     assert not es_del_buzon("cliente@hotmail.com")
     monkeypatch.delenv("CORREO_USUARIO")
     assert direccion_recepcion("x") is None
