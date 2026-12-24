@@ -1,0 +1,43 @@
+# American Eagle — portal Edicom (webportal.edicomgroup.com/customers/ae), verificado el 2026-12-23.
+# Pantalla 1: «Nº ticket» (número largo impreso junto al link: es.ae.com/tickets) y «N° NIP».
+# El portal solo encuentra el ticket 24 h después de la compra (dice «No encontrado» antes);
+# no pude confirmar el flujo posterior a Validar porque el ticket era de hoy. Pantalla 2 igual que edicom.yaml.
+nombre: american_eagle
+estado: borrador
+variables:
+  base: https://webportal.edicomgroup.com/customers/ae
+
+pasos:
+  - ir: "{base}/search.htm"
+  - clic: "texto=Comenzar"
+  - llenar:
+      "label=Nº ticket": "{ticket.folio}"
+      "label=N° NIP": "{ticket.nip}"
+  - marcar: "input[type=checkbox]"
+  - clic: "texto=Validar"
+  # Verificado 2026-12-23: el portal muestra «No encontrado» (con N mayúscula).
+  - esperar_texto: ["Encontrado", "No encontrado", "no encontrado", "No se ha encontrado"]
+  - error_si_texto: ["[Nn]o (se ha )?encontrado[^.]*", "ya ha sido facturado[^.]*"]
+  - clic: "texto=Siguiente"
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+      "#razonsocial": "{perfil.nombre}"
+      "#cp": "{perfil.cp}"
+  - llenar: {"#email": "{perfil.correo}"}
+    si: perfil.correo
+  - seleccionar:
+      "#pais": "MÉXICO"
+      "#regimenFiscal": "{perfil.regimen}"
+      "#cfdiUse": "{perfil.uso_cfdi}"
+  - error_si_texto: ["El [A-Za-zó ]+ no es válido para el RFC[^.]*"]
+  - clic: "texto=Siguiente"
+  - esperar_texto: "Verifique que los siguientes datos"
+  - verificar_texto: "{perfil.rfc}"
+
+emitir:
+  - clic: "texto=Siguiente"
+  - esperar_texto: {textos: ["Finalizado con éxito", "error"], segundos: 120}
+  - error_si_texto: ["error[^.]*"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml.zip": {selector: "texto=Descargar fuente", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "texto=Descargar PDF", modo: clic}

@@ -16,6 +16,13 @@ cinemex:
   modo: auto          # reCAPTCHA invisible: si falla en servidor, pasa a asistido
   variables: {cliente: cinemex}
 
+american_eagle:   # portal Edicom; verificado 2026-12-23 (el ticket de ese día aún no era localizable: 24 h de espera)
+  rfc: [AEM120605663]
+  alias: [american eagle, anerican eagle]
+  dominio: es.ae.com
+  receta: american_eagle
+  modo: auto
+
 walmart:
   rfc: [NWM9709244W4]
   alias: [walmart, bodega aurrera, sam's, sams club]
