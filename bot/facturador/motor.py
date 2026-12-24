@@ -200,7 +200,19 @@ class Resultado:
 
 # --------------------------------------------------------------------------- valores
 
+def _partes_nombre(v) -> tuple[str, str, str]:
+    """'RAFAEL ORIHUELA GARCIA' → (nombre, primer apellido, segundo apellido). Para portales que piden el nombre
+    de persona física en tres campos (Proscai, verificado 2026-12-24). Con 2 palabras: nombre y primer apellido."""
+    p = str(v).split()
+    if len(p) >= 3:
+        return " ".join(p[:-2]), p[-2], p[-1]
+    return (p[0] if p else ""), (p[1] if len(p) > 1 else ""), ""
+
+
 FILTROS = {
+    "nombre_pila": lambda v: _partes_nombre(v)[0],
+    "apellido1": lambda v: _partes_nombre(v)[1],
+    "apellido2": lambda v: _partes_nombre(v)[2],
     "sin_diagonal": lambda v: str(v).replace("/", ""),
     "sin_espacios": lambda v: re.sub(r"\s+", "", str(v)),
     "sin_guiones": lambda v: str(v).replace("-", ""),
