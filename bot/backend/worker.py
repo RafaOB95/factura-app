@@ -154,8 +154,26 @@ def dominio_coincide(host: str, dominio: str) -> bool:
     return bool(dominio) and (host == dominio or host.endswith("." + dominio))
 
 
+def comercio_por_portal_impreso(conn, t: dict) -> dict | None:
+    """Ticket cuyo RFC del emisor se leyó mal (lectura_conflictos) y quedó atado a otro comercio (Ferrioni → Centro
+    Santa Fe, 24/dic/2026): manda el portal impreso en el papel si es el dominio de un comercio registrado."""
+    datos = t.get("datos") or {}
+    if "rfc_emisor" not in (datos.get("lectura_conflictos") or []) and not datos.get("corregido_por_doctor"):
+        return None
+    dominio = agente._dominio(datos.get("portal"))
+    if not dominio:
+        return None
+    for c in conn.execute("select * from comercios where activo and dominio is not null").fetchall():
+        if dominio_coincide(dominio, c["dominio"]):
+            return c
+    return None
+
+
 def rutear(conn, t: dict) -> dict | None:
     if t.get("comercio_clave"):
+        c = comercio_por_portal_impreso(conn, t)
+        if c and c["clave"] != t["comercio_clave"]:
+            return c
         return conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
     rfc = (t["datos"].get("rfc_emisor") or "").upper().replace("-", "").replace(" ", "")
     if rfc:

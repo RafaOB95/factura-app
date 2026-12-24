@@ -9,6 +9,13 @@ centro_santa_fe:
   modo: auto
   variables: {slug: centrosantafe}
 
+ferrioni:   # portal Proscai (cw.pos.mx/factura/ferrioni); clave de 12 letras impresa en el ticket; verificado 2026-12-24
+  rfc: [CCA081015HLA]
+  alias: [ferrioni, ferrioni internazionale]
+  dominio: cw.pos.mx
+  receta: proscai
+  modo: auto
+
 cinemex:
   rfc: [OCI970818KX9]
   alias: [cinemex, operadora de cinemas]

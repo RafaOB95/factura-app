@@ -1,0 +1,34 @@
+# Proscai «Facturación electrónica» (cw.pos.mx/factura/<marca>) — Ferrioni, verificado 2026-12-24 hasta antes de emitir.
+# Pantalla 1: solo «Clave para facturar» (3 letras ×4, impresa en el ticket; sin captcha). Si la clave es válida
+# pasa a /ingresardatos/<marca>/<clave>: RFC, apellidos, nombre(s), CP, régimen y uso (listas react-select:
+# se abren con la flecha abajo y la opción se elige por su texto «612 - …»), correo y «Enviar» (EMITE).
+# El portal usa la URL impresa en el ticket (ticket.portal): sirve para cualquier marca con Proscai.
+# Ojo: el folio del ticket NO se pide (con el folio mal leído no hay problema).
+nombre: proscai
+estado: borrador
+total_no_se_muestra: true   # el formulario final no muestra importes; el ticket se identifica por la clave
+pasos:
+  - ir: "{ticket.portal}"
+  - llenar: {"name=clave": "{ticket.clave_para_facturar}"}
+  - clic: "texto=Enviar"
+  - esperar_texto: ["Primer Apellido", "no existe", "no válid", "inválid", "ya fue", "ya se"]
+  - error_si_texto: ["[^.\\n]*(no existe|no v[aá]lid|inv[aá]lid|ya (fue|se) factur)[^.\\n]*"]
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "name=primerApellido": "{perfil.nombre|apellido1}"
+      "name=nombre": "{perfil.nombre|nombre_pila}"
+      "name=cp": "{perfil.cp}"
+  - llenar: {"name=segundoApellido": "{perfil.nombre|apellido2}"}
+    si: perfil.nombre
+  - tecla: {selector: "#react-select-2-input", tecla: "ArrowDown"}
+  - esperar: 1
+  - clic: "texto={perfil.regimen} - "
+  - tecla: {selector: "#react-select-3-input", tecla: "ArrowDown"}
+  - esperar: 1
+  - clic: "texto={perfil.uso_cfdi} - "
+  - llenar: {"name=email": "{perfil.correo}"}
+    si: perfil.correo
+
+emitir:
+  - clic: "texto=Enviar"
+  - esperar: 5
