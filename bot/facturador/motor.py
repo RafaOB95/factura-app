@@ -1482,7 +1482,20 @@ def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos:
     Con `formato_campos: {campo: regex}` la receta además prueba lecturas alternativas del OCR (0/O, 1/I...)
     de los campos que no cumplen el formato del comercio (p. ej. el ID de venta de OXXO).
     """
+    # Farmacia San Pablo (24/dic): el portal pide el total SIN propina («Monto a facturar» del ticket, 550.00) y
+    # rechaza el total con propina (570.00). Si el ticket trae ese monto y es menor, se usa como total.
+    monto_prop = None
+    try:
+        m = float(str((ticket or {}).get("monto_a_facturar") or "").replace(",", "").replace("$", "").replace("S", ""))
+        t = float((ticket or {}).get("total"))
+        if 0 < m < t:
+            monto_prop = m
+            ticket = {**ticket, "total": m}
+    except (TypeError, ValueError):
+        pass
     res = facturar(receta, ticket, perfil, **kw)
+    if monto_prop is not None:
+        res.datos.setdefault("total_usado", f"{monto_prop:.2f}")
     patron = receta.get("rechazo_candidato")
     cands = (ticket or {}).get("candidatos") or {}
     variantes = {campo: variantes_formato((ticket or {}).get(campo), fmt)
@@ -1527,6 +1540,8 @@ def facturar_probando(receta: dict, ticket: dict, perfil: dict, *, max_intentos:
         r = facturar(receta, {**ticket, **cambio}, perfil, **kw)
         r.bitacora.insert(0, "candidato: " + " ".join(f"{k}={v}" for k, v in cambio.items()))
         if not no_reconocido(r):
+            if monto_prop is not None:
+                r.datos.setdefault("total_usado", f"{monto_prop:.2f}")
             if "folio" in cambio:
                 r.datos["folio_usado"] = str(cambio["folio"])
                 r.datos["total_usado"] = str(cambio["total"])
