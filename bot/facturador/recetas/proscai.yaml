@@ -32,3 +32,6 @@ pasos:
 emitir:
   - clic: "texto=Enviar"
   - esperar: 5
+  # 24/dic/2026: Ferrioni se emitió pero no se bajó XML/PDF. La pantalla posterior no se puede ver sin emitir;
+  # descargar_auto busca los botones/enlaces de XML y PDF y, si no hay, no falla (el portal manda el CFDI por correo).
+  - descargar_auto: {}
