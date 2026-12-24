@@ -39,7 +39,8 @@ pasos:
       mensaje: "Sanborns no aceptó el régimen o el uso de CFDI"
   - escribir:
       # (2026-12-13: el portal rechazó el folio de 6 dígitos; pide el «No. de Ticket» largo del pie del comprobante)
-      "input[name=idt0]": "{ticket.no_de_ticket}"
+      # (2026-12-24: el lector guarda el número largo del pie en «folio»; «no_de_ticket» no existe y la receta fallaba)
+      "input[name=idt0]": "{ticket.folio}"
       "input[name=idc0]": "{ticket.total|entero_si_cabe}"
   - captcha_usuario: {imagen: "img[src^='data:image']", campo: "#txt-captcha"}
   # (2026-12-13: "texto=FACTURAR" caía en un párrafo de ayuda; el botón real es button[type=submit])

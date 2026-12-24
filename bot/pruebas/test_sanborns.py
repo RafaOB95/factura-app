@@ -34,7 +34,7 @@ def test_buscar_ya_no_exige_ion_button():
 
 def test_receta_usa_el_numero_largo_del_ticket():
     paso = next(p for p in RECETA["pasos"] if "escribir" in p and "input[name=idt0]" in p["escribir"])
-    assert paso["escribir"]["input[name=idt0]"] == "{ticket.no_de_ticket}"
+    assert paso["escribir"]["input[name=idt0]"] == "{ticket.folio}"
 
 
 def test_lector_toma_numero_de_20_digitos():
