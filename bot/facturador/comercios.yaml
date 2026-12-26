@@ -180,6 +180,13 @@ mcdonalds:            # Portal Emite facturacionmcdonalds.com.mx (verificado 20/
   receta: mcdonalds
   modo: auto
 
+corsa:                # Estacionamientos Corsa / Park Auto (p. ej. el de Sam's Santa Fe): formulario con foto del ticket; verificado 25/dic/2026
+  rfc: [ECO910617F76]
+  alias: [estacionamientos corsa, corsa parking, park auto, grupo corsa, estacionamiento corsa]
+  dominio: estacionamientoscorsa.com.mx
+  receta: corsa
+  modo: auto
+
 oxxo_gas:
   alias: [oxxo gas]
   modo: asistido
