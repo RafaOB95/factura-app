@@ -50,3 +50,11 @@ def test_dudosos_mismo_nombre_otro_rfc():
     c = {"clave": "a", "nombre": "Toks", "rfcs": ["AAA010101AAA"], "activo": True}
     d = {"clave": "b", "nombre": "TOKS S.A. de C.V.", "rfcs": ["BBB010101BBB"], "activo": True}
     assert dudosos([c, d]) == [("a", "b")]
+
+
+def test_contradice_por_rfc():
+    from backend.worker import contradice
+    c = {"rfcs": ["PPR110328A32"], "dominio": None}
+    assert contradice(c, {"datos": {"rfc_emisor": "TTO211012HX9", "portal": "www.grupotelnet.com.mx/facturar"}})
+    assert not contradice(c, {"datos": {"rfc_emisor": "PPR110328A32"}})
+    assert not contradice({"rfcs": [], "dominio": None}, {"datos": {"rfc_emisor": "TTO211012HX9"}})
