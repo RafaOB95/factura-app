@@ -770,6 +770,11 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     receta = motor.cargar_receta(recetas / f"{c['receta']}.yaml")
                     ticket = dict(t["datos"])
                 ticket["comercio"] = ticket.get("comercio") or c["nombre"]
+                if "adjuntar" in json.dumps(receta):   # formularios que piden la foto del ticket
+                    fotos = fotos_del_ticket(desde_entorno(), t)
+                    if fotos:
+                        (Path(tmp) / "ticket.jpg").write_bytes(fotos[0])
+                        ticket["_foto"] = str(Path(tmp) / "ticket.jpg")
                 # Facturar sin confirmar: con receta probada se emite en una sola pasada (un solo CAPTCHA)
                 if (not emitiendo and perfil["emitir_sin_confirmar"]
                         and receta.get("estado") in ("verificada", "aprendida", "borrador")):
@@ -875,6 +880,18 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
             if res.estado == "simulado":
                 return terminar_simulado(conn, t, worker, perfil, emitiendo)
+            _receta = locals().get("receta") or {}
+            if res.estado == "emitido" and locals().get("origen") == "receta" and _receta.get("solicitud"):
+                # Formulario de solicitud (el comercio manda la factura por correo después): queda esperando y
+                # correo.revisar la registra cuando llegue (por RFC/total; responde_de ayuda a ligar respuestas)
+                sol = {"via": "formulario", "estado": "enviada", "enviada": time.strftime("%Y-%m-%d %H:%M"),
+                       "a": _receta.get("responde_de") or (c or {}).get("dominio") or ""}
+                conn.execute("update tickets set datos = datos || jsonb_build_object('solicitud_correo', %s::jsonb) "
+                             "where id = %s", (json.dumps(sol), t["id"]))
+                plazo = _receta.get("plazo_respuesta") or "unos días"
+                return terminar(conn, t, worker, "manual",
+                                f"Ya pedimos tu factura a {ticket.get('comercio') or 'este comercio'}; la mandan por "
+                                f"correo en {plazo}. En cuanto llegue, te llega a tu correo y la ves aquí.")
             if res.estado == "emitido":
                 return guardar_factura(conn, almacen, t, worker, perfil, c, res)
 

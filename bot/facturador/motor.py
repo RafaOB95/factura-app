@@ -918,6 +918,13 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             if m:
                 res.datos[nombre] = " ".join(m.groups()) if m.groups() else m.group(0)
 
+    elif accion == "adjuntar":
+        # Sube un archivo a un <input type=file>: {"input[type=file]": "{ticket._foto}"} (formularios de solicitud)
+        for sel, val in arg.items():
+            ruta = resolver(str(val), ctx)
+            if not ruta or not Path(ruta).exists():
+                raise RecetaIncompleta(f"no hay archivo para adjuntar ({val})")
+            page.locator(sel).first.set_input_files(ruta)
     elif accion == "captcha":
         # Si aparece un CAPTCHA visible, el motor se detiene y la app se lo muestra al usuario.
         for sel in (arg if isinstance(arg, list) else [arg]):
