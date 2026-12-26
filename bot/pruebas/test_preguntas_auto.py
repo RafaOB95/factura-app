@@ -23,3 +23,21 @@ def test_falla_pasajera():
 def test_office_depot_media_hora():
     from backend.worker import FALLA_PASAJERA
     assert FALLA_PASAJERA.search("este ticket está siendo utilizado en este momento y pide intentar de nuevo en media hora")
+
+
+def test_ticket_reciente_se_reintenta(monkeypatch):
+    import datetime as dt
+    from backend import worker
+    llamadas = {}
+
+    class C:
+        def execute(self, *a, **k):
+            return self
+    monkeypatch.setattr(worker, "terminar", lambda conn, t, w, estado, msg, cap, reintentar_en=None:
+                        llamadas.update(estado=estado, msg=msg, en=reintentar_en))
+    res = type("R", (), {"mensaje": "No encontrado"})()
+    t = {"id": 1, "fecha_compra": dt.date.today(), "datos": {"comercio": "American Eagle"}}
+    worker.reintento_por_ticket_reciente(C(), t, "w", res, None)
+    assert llamadas["en"] == 12 * 3600 and "todavía no tiene tu ticket" in llamadas["msg"]
+    viejo = {"id": 1, "fecha_compra": dt.date.today() - dt.timedelta(days=5), "datos": {}}
+    assert worker.reintento_por_ticket_reciente(C(), viejo, "w", res, None) is None

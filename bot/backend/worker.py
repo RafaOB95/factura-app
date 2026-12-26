@@ -15,6 +15,7 @@ Se pueden correr varios workers a la vez: la base de datos reparte los tickets s
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -990,13 +991,36 @@ def reintento_por_falla_del_portal(conn, t, worker, res, captura):
     """Si el portal falló por su lado («ha ocurrido un error», «intente en media hora»), el ticket se reintenta
     solo con esperas crecientes (30 min, 2 h, 8 h, 24 h) en vez de quedarse rechazado esperando a una persona."""
     if not FALLA_PASAJERA.search(res.mensaje or ""):
-        return None
+        return reintento_por_ticket_reciente(conn, t, worker, res, captura)
     n = int((t["datos"] or {}).get("reintentos_portal") or 0)
     if n >= len(ESPERAS_PORTAL):
         return None
     conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_portal', %s::int) where id = %s",
                  (n + 1, t["id"]))
     return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=ESPERAS_PORTAL[n])
+
+
+ESPERAS_RECIENTE = [12 * 3600, 24 * 3600]   # muchos comercios suben sus tickets 24–48 h después de la compra
+
+
+def reintento_por_ticket_reciente(conn, t, worker, res, captura):
+    """«No encontrado» / «datos no válidos» en un ticket de hace menos de 48 h: casi siempre el comercio aún no lo
+    sube a su sistema (American Eagle, Sanborns, dic/2026). Se reintenta solo a las 12 y 24 h, sin doctor ni
+    mensaje técnico para el cliente."""
+    if not NO_EXISTE.search(res.mensaje or "") and "compruebe que los datos" not in (res.mensaje or "").lower():
+        return None
+    fecha = t.get("fecha_compra")
+    if not fecha or (dt.date.today() - (fecha if isinstance(fecha, dt.date) else dt.date.fromisoformat(str(fecha)[:10]))).days > 2:
+        return None
+    n = int((t["datos"] or {}).get("reintentos_recientes") or 0)
+    if n >= len(ESPERAS_RECIENTE):
+        return None
+    conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_recientes', %s::int) where id = %s",
+                 (n + 1, t["id"]))
+    comercio = (t["datos"] or {}).get("comercio") or "El comercio"
+    return terminar(conn, t, worker, "error",
+                    f"{comercio} todavía no tiene tu ticket en su sistema (suele tardar un día); lo volvemos a "
+                    "intentar solos.", captura, reintentar_en=ESPERAS_RECIENTE[n])
 
 
 # El portal no encuentra el ticket o dice que un dato no es válido: casi siempre es una mala lectura de la foto
