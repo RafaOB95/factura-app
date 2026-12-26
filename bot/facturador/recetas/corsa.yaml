@@ -1,0 +1,35 @@
+# Estacionamientos Corsa / Park Auto (estacionamientoscorsa.com.mx/facturas). Sin CAPTCHA.
+#
+# Verificado en el portal real el 25/dic/2026: NO es un portal con consulta de ticket; es un formulario (WordPress) donde se
+# captura RFC, razón social, CP, régimen, correo, se ADJUNTA la foto del ticket (PDF/JPG ≤ 2MB), se marca el aviso de
+# privacidad (name=terminos; hasta entonces «Enviar» está deshabilitado) y se envía. La factura la mandan al correo en
+# 24 a 48 horas hábiles. Domicilio: el perfil no lo trae, se le pregunta al usuario.
+# SIN VERIFICAR: la pantalla posterior a «Enviar» (no se hizo clic); por eso queda en borrador.
+nombre: corsa
+estado: borrador
+solicitud: true
+responde_de: estacionamientoscorsa.com.mx
+plazo_respuesta: "24 a 48 horas hábiles"
+variables:
+  url: http://www.estacionamientoscorsa.com.mx/facturas/
+pasos:
+  - ir: "{url}"
+  - esperar_texto: ["Empresa del TICKET"]
+  - seleccionar:
+      "#emp": "CORSA PARKING"
+      "name=regimen": "{perfil.regimen}"
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "#razon": "{perfil.nombre}"
+      "name=cp": "{perfil.cp}"
+      "name=email": "{perfil.correo}"
+  # Verificado 25/dic: calle, no, colonia, estado y municipio son obligatorios (No.Int y teléfono no); el perfil no los trae.
+  - completar_vacios:
+      campos: ["name=calle", "name=no", "name=col", "name=edo", "name=mun"]
+      motivo: "El portal pide tu domicilio fiscal"
+  - adjuntar: {"input[type=file]": "{ticket._foto}"}
+  - marcar: "name=terminos"
+  - esperar: 1
+emitir:
+  - clic: "texto=Enviar"
+  - esperar: 8
