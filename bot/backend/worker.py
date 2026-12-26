@@ -1472,9 +1472,20 @@ def vigia(conn) -> None:
         perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone() or {}
         p = {**perfil, "uso_cfdi": t["uso_cfdi"],
              "correo": correo.direccion_recepcion(t["perfil_id"]) or perfil.get("correo")}
-        datos_ = "; ".join(f"{k}: {v}" for k, v in celular.datos_para_copiar(t["datos"], p)
-                           if k not in ("RFC", "Nombre", "Código postal", "Régimen"))
+        copiar = celular.datos_para_copiar(t["datos"], p)
+        datos_ = "; ".join(f"{k}: {v}" for k, v in copiar if k not in ("RFC", "Nombre", "Código postal", "Régimen"))
         nombre = t["datos"].get("comercio") or "Un comercio"
+        # En la app, «Abrir el portal» lo abre en el navegador del celular (ahí el portal sí deja pasar a una
+        # persona) con los datos listos para copiar; la factura llega al buzón y se registra sola.
+        url = t["datos"].get("portal") or ""
+        if url and not url.startswith("http"):
+            url = "https://" + url
+        if url and not t["datos"].get("en_celular"):
+            conn.execute("""update tickets set estado = 'requiere_usuario', mensaje = %s,
+                              datos = datos || jsonb_build_object('en_celular', %s::jsonb) where id = %s""",
+                         (MENSAJE_A_MANO.format(comercio=nombre),
+                          json.dumps({"portal": url, "guion": None, "copiar": copiar, "firewall": "bloqueo"},
+                                     ensure_ascii=False, default=str), t["id"]))
         for uid in ops:
             avisos.avisar_usuario(conn, uid, f"{nombre}: el portal bloquea al bot",
                                   f"Hay que facturarlo a mano. {datos_[:200]}. {VELO_CON_CLAUDE}",
@@ -1532,6 +1543,8 @@ def vigia(conn) -> None:
 
 
 VELO_CON_CLAUDE = "No se puede de forma automática: revísalo con Claude."
+MENSAJE_A_MANO = ("{comercio} no deja que lo facturemos por ti. Toca «Abrir el portal» y captura los datos de abajo "
+                  "(toca uno para copiarlo); la factura te llega a tu correo y la guardamos aquí.")
 
 
 def unificar_al_dia(conn, ops: list) -> None:
