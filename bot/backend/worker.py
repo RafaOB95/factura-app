@@ -170,12 +170,28 @@ def comercio_por_portal_impreso(conn, t: dict) -> dict | None:
     return None
 
 
+def contradice(c: dict | None, t: dict) -> bool:
+    """El comercio no puede ser el del ticket: los dos tienen RFC y no coinciden, o el ticket imprime otro portal.
+    (El Huequito «Parque La Mexicana» caía en Power Sphere por el alias «la mexicana», 25/dic/2026.)"""
+    if not c:
+        return False
+    rfc = (t["datos"].get("rfc_emisor") or "").upper().replace("-", "").replace(" ", "")
+    if rfc and c.get("rfcs") and rfc not in [r.upper() for r in c["rfcs"]]:
+        return True
+    dominio = agente._dominio(t["datos"].get("portal"))
+    return bool(dominio and c.get("dominio") and not dominio_coincide(dominio, c["dominio"])
+                and not dominio_coincide(c["dominio"], dominio))
+
+
 def rutear(conn, t: dict) -> dict | None:
     if t.get("comercio_clave"):
         c = comercio_por_portal_impreso(conn, t)
         if c and c["clave"] != t["comercio_clave"]:
             return c
-        return conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
+        c = conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
+        if not contradice(c, t):
+            return c
+        t = {**t, "comercio_clave": None}   # se buscó por nombre y no es: se vuelve a rutear por RFC/portal
     rfc = (t["datos"].get("rfc_emisor") or "").upper().replace("-", "").replace(" ", "")
     if rfc:
         c = conn.execute("select * from comercios where activo and %s = any(rfcs)", (rfc,)).fetchone()
@@ -192,7 +208,7 @@ def rutear(conn, t: dict) -> dict | None:
     mejor = None
     for c in conn.execute("select * from comercios where activo").fetchall():
         for alias in {limpiar_nombre(a) for a in c["alias"]} - {""}:
-            if f" {alias} " in nombre or (len(alias) > 4 and alias in nombre):
+            if (f" {alias} " in nombre or (len(alias) > 4 and alias in nombre)) and not contradice(c, t):
                 if not mejor or len(alias) > mejor[0]:
                     mejor = (len(alias), c)
     return mejor[1] if mejor else None
@@ -691,6 +707,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
         # 2. ¿A qué comercio y con qué receta?
         c = rutear(conn, t)
+        if not c and t.get("comercio_clave"):   # el comercio que le asignó la lectura no era (RFC/portal distinto)
+            conn.execute("update tickets set comercio_clave = null where id = %s", (t["id"],))
+            t["comercio_clave"] = None
         usar_agente = agente_disponible()
         if not c and not usar_agente:
             return terminar(conn, t, worker, "manual", "comercio sin receta todavía")
