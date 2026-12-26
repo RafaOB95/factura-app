@@ -4,6 +4,9 @@
 # no pude confirmar el flujo posterior a Validar porque el ticket era de hoy. Pantalla 2 igual que edicom.yaml.
 nombre: american_eagle
 estado: borrador
+# 26/dic: la pantalla «Verifique» de Edicom no muestra importes; el ticket se identifica por folio + NIP
+# (el portal ya lo localizó, si no error_si_texto habría parado antes).
+total_por_ticket: true
 variables:
   base: https://webportal.edicomgroup.com/customers/ae
 
