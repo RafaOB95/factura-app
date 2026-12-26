@@ -374,7 +374,9 @@ ANTIBOT = re.compile(r"cloudflare|you have been blocked|web page blocked|access 
 
 def marcar_bloqueo(db: str, ticket_id: str) -> None:
     with psycopg.connect(db, autocommit=True) as c:
-        c.execute("""update tickets set datos = datos || jsonb_build_object('bloqueo_antibot', true)
+        # El cliente nunca ve el error técnico (selectores, Cloudflare): solo que estamos en ello
+        c.execute("""update tickets set datos = datos || jsonb_build_object('bloqueo_antibot', true),
+                       mensaje = 'estamos generando tu factura; te avisamos en cuanto esté lista'
                      where id = %s and estado in ('manual', 'rechazado', 'error', 'requiere_usuario')""",
                   (ticket_id,))
 
