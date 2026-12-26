@@ -134,6 +134,23 @@ def _estado(conn, texto: str) -> None:
                  (f"{texto} · {__import__('datetime').datetime.now():%Y-%m-%d %H:%M}",))
 
 
+def _bitacora(conn, msg: Message, resultado: str) -> None:
+    """Rastro de lo que el bot hizo con cada correo de factura (de, asunto, fecha, qué pasó), para revisarlo desde la
+    base sin abrir el buzón. Solo correos con factura o de comercios a los que se les pidió; últimos 200."""
+    fila = conn.execute("select valor from app_config where clave = 'correo_bitacora'").fetchone()
+    lista = json.loads(fila["valor"]) if fila else []
+    def h(k):
+        try:
+            return "".join(t.decode(c or "utf-8", "ignore") if isinstance(t, bytes) else t
+                           for t, c in decode_header(str(msg.get(k) or "")))[:120]
+        except Exception:
+            return str(msg.get(k) or "")[:120]
+    lista.append({"de": h("From"), "asunto": h("Subject"), "fecha": h("Date"), "resultado": resultado[:160]})
+    conn.execute("""insert into app_config (clave, valor) values ('correo_bitacora', %s)
+                    on conflict (clave) do update set valor = excluded.valor""",
+                 (json.dumps(lista[-200:], ensure_ascii=False),))
+
+
 def carpeta_todos(im) -> str:
     """«Todos los correos» de Gmail, en el idioma que tenga la cuenta (marca \\All)."""
     typ, filas = im.list()
@@ -187,11 +204,12 @@ def revisar(conn, almacen, log=print) -> int:
             if not f:
                 continue
             if conn.execute("select 1 from facturas where uuid_sat = %s", (f["uuid"],)).fetchone():
+                _bitacora(conn, msg, f"factura {f['uuid'][:8]} ya estaba guardada")
                 continue
             p = por_rfc.get((f.get("receptor") or "").upper()) or next(
                 (q for r, q in por_rfc.items() if r and r in f.get("texto", "")), None)
             if not p:
-                continue   # factura de alguien que no es cliente (p. ej. del dueño del buzón): no se toca
+                continue   # factura de alguien que no es cliente (no se anota: no es asunto de la app) (p. ej. del dueño del buzón): no se toca
             candidatos = conn.execute(
                 """select t.id, t.user_id, t.total, t.datos->>'rfc_emisor' rfc_emisor from tickets t
                    where t.perfil_id = %s and t.creado > now() - interval '90 days'
@@ -202,6 +220,7 @@ def revisar(conn, almacen, log=print) -> int:
             t = elegir_ticket(f, candidatos, p["rfc"])
             if not t:
                 log(f"[correo] factura {f['uuid'][:8]} sin ticket claro ({len(candidatos)} candidatos)")
+                _bitacora(conn, msg, f"factura {f['uuid'][:8]} de un cliente sin ticket claro ({len(candidatos)} candidatos)")
                 continue
             base = f"tickets/{t['user_id']}/correo/{hashlib.sha1(clave.encode()).hexdigest()[:10]}"
             rutas = [almacen.subir(f"{base}_{i}{'.xml' if n.lower().endswith('.xml') else '.pdf'}", b,
@@ -213,6 +232,7 @@ def revisar(conn, almacen, log=print) -> int:
                               datos = datos || jsonb_build_object('adjuntos', %s::jsonb, 'por_correo', true)
                             where id = %s""", (json.dumps(rutas), t["id"]))
             log(f"[correo] factura {f['uuid'][:8]} → ticket {str(t['id'])[:8]}")
+            _bitacora(conn, msg, f"factura {f['uuid'][:8]} guardada en el ticket {str(t['id'])[:8]}")
             nuevos += 1
         try:
             atender_respuestas(conn, almacen, im, vistos, log=log)
@@ -504,6 +524,7 @@ def atender_respuestas(conn, almacen, im, vistos: dict, log=print) -> None:
             if a and a in crudo:
                 vistos[clave] = 1
                 _sol(conn, t, estado="rebotada")
+                _bitacora(conn, msg, f"rebote de {a}")
                 nombre = t["datos"].get("comercio") or "Un comercio"
                 _avisar_operador(conn, t, f"{nombre}: el correo rebotó",
                                  f"La dirección {a} no existe o no recibe correos. El doctor busca la correcta.")
@@ -534,6 +555,7 @@ def atender_respuestas(conn, almacen, im, vistos: dict, log=print) -> None:
             archivos = bajar_de_links(crudo)
             if datos_factura(archivos):
                 _registrar(conn, almacen, t, archivos, clave)
+                _bitacora(conn, msg, "factura bajada de un link")
                 log(f"[correo] factura bajada de un link ({str(t['id'])[:8]})")
                 break
             texto = texto_de(msg)
@@ -543,6 +565,7 @@ def atender_respuestas(conn, almacen, im, vistos: dict, log=print) -> None:
             except Exception as e:
                 c = {"tipo": "otro", "pregunta": "", "respuesta": "", "falta": f"no pude leerla ({type(e).__name__})"}
             nombre = t["datos"].get("comercio") or "El comercio"
+            _bitacora(conn, msg, f"respuesta del comercio: {c['tipo']} {c['pregunta'] or c['falta']}".strip())
             n = int(sol.get("respuestas_auto") or 0)
             if c["tipo"] == "confirma":
                 sol = _sol(conn, t, estado="contestada", ultima=texto[:300])
