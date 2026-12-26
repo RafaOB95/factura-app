@@ -59,6 +59,9 @@ def servidor(caso_path: str) -> None:
 
     caso = json.loads(Path(caso_path).read_text(encoding="utf-8"))
     res = motor.Resultado(estado="simulado", receta="explorar")
+    foto = Path(caso_path).parent / "ticket_1.jpg"   # para pasos con adjuntar {ticket._foto}
+    if foto.is_file():
+        caso["ticket"] = {**(caso.get("ticket") or {}), "_foto": str(foto.resolve())}
     ctx = {"ticket": caso.get("ticket") or {}, "perfil": caso.get("perfil") or {}, "hoy": time.strftime("%Y-%m-%d"),
            **(caso.get("variables") or {}), "_timeout_carga": 90, "_respuestas": {}, "_verificado": False,
            "_pedir_captcha": puente_captcha.pedir if puente_captcha.disponible() else None}

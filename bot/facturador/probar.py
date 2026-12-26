@@ -28,6 +28,9 @@ def main() -> None:
     if not nombre:
         raise SystemExit("el caso no tiene receta: indica --receta")
     receta = motor.cargar_receta(AQUI / "recetas" / f"{nombre}.yaml")
+    foto = Path(args.caso).parent / "ticket_1.jpg"   # para las recetas que adjuntan {ticket._foto}
+    if foto.is_file():
+        caso["ticket"] = {**caso["ticket"], "_foto": str(foto.resolve())}
     with tempfile.TemporaryDirectory() as tmp:
         # emitir=False: el motor se detiene antes del bloque emitir. Si hay código de seguridad, lo escribe el dueño.
         res = motor.facturar(receta, caso["ticket"], caso["perfil"], emitir=False, salida=Path(tmp),

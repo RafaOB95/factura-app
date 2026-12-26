@@ -1,0 +1,48 @@
+# Estacionamientos Corsa (Park Auto / Corsa Parking) — SOLICITUD por formulario, no emite en línea.
+#
+# Verificado en el portal real el 2026-12-25 (sin enviar): http://www.estacionamientoscorsa.com.mx/facturas
+# (con https el certificado está vencido: se usa http). El formulario pide empresa del ticket, RFC, razón social,
+# CP, régimen, correo, la FOTO/PDF del ticket (máx. 2 MB), domicilio (calle, no., colonia, estado, municipio,
+# teléfono) y aceptar el aviso de privacidad. «Enviar» arranca deshabilitado hasta marcar el aviso.
+# Las facturas no son automáticas: las mandan al correo en 24-48 h hábiles, así que el ticket queda esperando
+# la respuesta (solicitud: true; la factura se registra sola cuando llega al buzón).
+# SIN VERIFICAR: la pantalla posterior a «Enviar» (nunca se hizo clic) y qué campos del domicilio son obligatorios;
+# los del domicilio se llenan solo si el perfil ya los tiene.
+nombre: estacionamientos_corsa
+estado: borrador
+solicitud: true
+responde_de: estacionamientoscorsa.com.mx
+plazo_respuesta: "24 a 48 horas hábiles"
+total_no_se_muestra: true   # el formulario nunca muestra el total: el ticket va adjunto como foto
+variables:
+  url: http://www.estacionamientoscorsa.com.mx/facturas
+pasos:
+  - ir: "{url}"
+  - seleccionar:
+      "#emp": "CORSA PARKING"
+      "name=regimen": "{perfil.regimen}"
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "#razon": "{perfil.nombre}"
+      "name=cp": "{perfil.cp}"
+      "name=email": "{perfil.correo}"
+  - llenar: {"name=calle": "{perfil.calle}"}
+    si: perfil.calle
+  - llenar: {"name=no": "{perfil.num_ext}"}
+    si: perfil.num_ext
+  - llenar: {"name=int": "{perfil.num_int}"}
+    si: perfil.num_int
+  - llenar: {"name=col": "{perfil.colonia}"}
+    si: perfil.colonia
+  - llenar: {"name=edo": "{perfil.estado}"}
+    si: perfil.estado
+  - llenar: {"name=mun": "{perfil.municipio}"}
+    si: perfil.municipio
+  - llenar: {"name=tel": "{perfil.telefono}"}
+    si: perfil.telefono
+  - adjuntar:
+      "name=ticket": "{ticket._foto}"
+  - marcar: "name=terminos"
+emitir:
+  - clic: "texto=Enviar"
+  - esperar: 5

@@ -782,7 +782,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                               headless=headless, variables=c["variables"], pedir_captcha=pedir, vivo=vivo,
                                               permitir_borrador=bool(perfil["emitir_sin_confirmar"]) or emitiendo,
                                               paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
-                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")))
+                    guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
+                    fotos=fotos_del_ticket(almacen, t) if receta.get("solicitud") and t.get("foto_path") else None)
                 if res.datos.get("folio_usado") and res.datos["folio_usado"] != str(ticket.get("folio")):
                     # El portal reconoció otro número: se guarda para no volver a probar los demás
                     conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
@@ -875,6 +876,20 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
 
             if res.estado == "simulado":
                 return terminar_simulado(conn, t, worker, perfil, emitiendo)
+            if res.estado == "emitido" and res.datos.get("solicitud"):
+                # Formulario de solicitud (p. ej. Estacionamientos Corsa): la factura llega después por correo.
+                # Queda como las solicitudes por correo: correo.revisar la registra cuando llegue.
+                s = res.datos["solicitud"]
+                sol = {"estado": "enviada", "a": s.get("responde_de") or "", "via": "formulario",
+                       "enviada": time.strftime("%Y-%m-%d %H:%M"), "plazo": s.get("plazo_respuesta") or ""}
+                plazo = f" Tardan {sol['plazo']}." if sol["plazo"] else ""
+                conn.execute("""update tickets set estado = 'manual', mensaje = %s,
+                                  datos = (datos - 'sin_factura') || jsonb_build_object('solicitud_correo', %s::jsonb)
+                                where id = %s""",
+                             (f"Ya pedimos tu factura en el formulario de {(c or {}).get('nombre') or 'el comercio'}."
+                              f"{plazo} Te llega a tu correo y la ves aquí.", json.dumps(sol), t["id"]))
+                print(f"[{worker}] solicitud de factura enviada por formulario ({str(t['id'])[:8]})", flush=True)
+                return "solicitud"
             if res.estado == "emitido":
                 return guardar_factura(conn, almacen, t, worker, perfil, c, res)
 

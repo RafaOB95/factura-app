@@ -785,6 +785,15 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
     elif accion == "marcar":
         localizar(page, arg).check()
 
+    elif accion == "adjuntar":
+        # Formularios que piden la foto del ticket (Estacionamientos Corsa, verificado 2026-12-25):
+        # {selector: ruta}; «{ticket._foto}» es la foto (o PDF) del ticket que prepara facturar().
+        for sel, val in arg.items():
+            ruta = resolver(val, ctx)
+            if not ruta or not Path(str(ruta)).is_file():
+                raise RecetaIncompleta("no hay foto del ticket para adjuntar")
+            localizar(page, sel).set_input_files(str(ruta))
+
     elif accion == "clic":
         _clic(page, resolver(arg, ctx), ctx, res)
 
@@ -1304,6 +1313,14 @@ def _url_abs(page: Page, href: str) -> str:
 # --------------------------------------------------------------------------- receta completa
 
 
+def guardar_foto(datos: bytes, carpeta: Path) -> str:
+    """Escribe la foto del ticket en disco (para `adjuntar`) con la extensión que corresponda a su contenido."""
+    ext = ".pdf" if datos[:4] == b"%PDF" else ".png" if datos[:4] == b"\x89PNG" else ".jpg"
+    ruta = Path(carpeta) / f"ticket_foto{ext}"
+    ruta.write_bytes(datos)
+    return str(ruta)
+
+
 def cargar_receta(ruta: Path) -> dict:
     return yaml.safe_load(Path(ruta).read_text(encoding="utf-8"))
 
@@ -1312,7 +1329,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
              salida: Path = Path("facturas"), headless: bool = True,
              variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
              paciencia: float = 1, preguntar=None, respuestas: dict | None = None,
-             guardar_perfil=None, verificado: bool = False, vivo=None) -> Resultado:
+             guardar_perfil=None, verificado: bool = False, vivo=None, fotos: list[bytes] | None = None) -> Resultado:
     """
     paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
@@ -1324,6 +1341,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     salida.mkdir(parents=True, exist_ok=True)
     nombre = receta.get("nombre", "receta")
     res = Resultado(estado="error", receta=nombre)
+    if fotos and not (ticket or {}).get("_foto"):
+        ticket = {**ticket, "_foto": guardar_foto(fotos[0], salida)}
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
@@ -1371,6 +1390,11 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
             for paso in receta.get("emitir", []):
                 ejecutar_paso(page, paso, ctx, res, salida)
             res.estado, res.mensaje = "emitido", "factura generada"
+            if receta.get("solicitud"):
+                # Formulario que pide la factura y la manda después por correo: no hay XML/PDF que bajar
+                res.datos["solicitud"] = {"responde_de": receta.get("responde_de") or "",
+                                          "plazo_respuesta": receta.get("plazo_respuesta") or ""}
+                res.mensaje = "solicitud de factura enviada; el comercio la manda por correo"
 
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)

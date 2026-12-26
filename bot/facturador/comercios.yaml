@@ -137,6 +137,14 @@ deprisa:              # Estacionamientos Deprisa (sin CAPTCHA); receta en borrad
   receta: deprisa
   modo: auto
 
+estacionamientos_corsa:   # formulario de solicitud (adjunta la foto; la factura llega por correo en 24-48 h); 2026-12-25
+  nombre: Estacionamientos Corsa
+  rfc: [ECO910617F76]
+  alias: [corsa, estacionamientos corsa, corsa parking, park auto, grupo corsa]
+  dominio: estacionamientoscorsa.com.mx
+  receta: estacionamientos_corsa
+  modo: auto
+
 setggi:               # SET GG1 estacionamientos (Palmas Uno, etc.); recorrido 18/dic, receta en borrador
   rfc: [ST0970624BH8]
   alias: [set gg1, setggi, estacionamiento palmas uno, estacionamientos set]
