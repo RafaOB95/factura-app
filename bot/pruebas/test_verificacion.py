@@ -138,3 +138,12 @@ def test_total_no_se_muestra_solo_con_marca_de_receta_y_rfc_capturado():
     del ctx["_rfc_capturado"]
     with pytest.raises(motor.DatosNoCoinciden):
         motor.verificar_antes_de_emitir(P(), dict(ctx), motor.Resultado(estado="error", receta="x"))
+
+
+def test_adjuntar_sin_archivo():
+    import pytest
+    from facturador import motor
+    res = motor.Resultado(estado="", receta="x")
+    with pytest.raises(motor.RecetaIncompleta):
+        motor.ejecutar_paso(None, {"adjuntar": {"input[type=file]": "{ticket._foto}"}},
+                            {"ticket": {"_foto": "/no/existe.jpg"}, "perfil": {}}, res, None)

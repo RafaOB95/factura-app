@@ -71,8 +71,14 @@ Material:
   sin `echo`. Solo se permiten `python -m pytest`, `python -m facturador.probar` y `python -m facturador.explorar`;
   cualquier otro comando se bloquea. Valida los YAML corriendo `probar`.
 - Los archivos de trabajo (borradores de pasos, notas) van en `.doctor/`, nunca sueltos en bot/.
-- Si COMPROBASTE que el ticket no se puede facturar en línea (no hay portal, el negocio solo factura en sucursal,
-  por correo o WhatsApp, el ticket no tiene datos para facturar, ya venció…), escribe .doctor/cierre.json con
+- Si el negocio pide la factura con un FORMULARIO web (llenar datos, adjuntar la foto del ticket y ellos la mandan
+  por correo después), NO lo cierres: escribe la receta como cualquier otra, con `solicitud: true`,
+  `responde_de: <dominio del que contestan>` y `plazo_respuesta: "<lo que diga la página, p. ej. 24 a 48 horas
+  hábiles>"`. En `pasos` llena el formulario (correo: {perfil.correo}) y adjunta la foto con
+  `- adjuntar: {"input[type=file]": "{ticket._foto}"}`; en `emitir` va el clic de «Enviar». Yo dejo el ticket
+  esperando y la factura se registra sola cuando llega al correo. Lo mismo si factura por correo (ver abajo).
+- Si COMPROBASTE que el ticket no se puede facturar en línea (no hay portal ni formulario, el negocio solo
+  factura en sucursal o WhatsApp, el ticket no tiene datos para facturar, ya venció…), escribe .doctor/cierre.json con
   {"motivo": "sin_portal|en_sucursal|por_correo|por_whatsapp|vencido|otro", "mensaje": "<texto para el cliente>"}.
   El mensaje lo lee el CLIENTE: en español sencillo, máximo 2 frases, di qué pasa con ESE negocio y qué puede
   hacer él (p. ej. «Heladerías Santa Clara no tiene portal de facturación. Puedes pedir tu factura en la sucursal
