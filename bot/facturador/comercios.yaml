@@ -187,6 +187,14 @@ corsa:                # Estacionamientos Corsa / Park Auto (p. ej. el de Sam's S
   receta: corsa
   modo: auto
 
+el_remolkito:         # Tacos Remolkito: factura.elremolkito.mx redirige a autofactura.domofiscal.mx/elremolkito; explorado 28/dic/2026
+  rfc: [TRE250213JP0]
+  alias: [el remolkito, remolkito, tacos remolkito, el remolkito valle]
+  dominio: factura.elremolkito.mx
+  receta: domofiscal
+  modo: auto
+  variables: {url: https://factura.elremolkito.mx}
+
 oxxo_gas:
   alias: [oxxo gas]
   modo: asistido

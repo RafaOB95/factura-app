@@ -1,0 +1,32 @@
+# Autofactura Domofiscal (autofactura.domofiscal.mx/<marca>/facturacion) — El Remolkito, explorado 2026-12-28 hasta antes de emitir.
+# Pantalla 1: «Referencia de Facturacion» (impresa al final del ticket) -> Buscar -> «Ticket encontrado» -> «Facturar Ticket».
+# Pantalla 2: RFC, régimen (lista MUI con NOMBRE sin clave), razón social, CP, uso CFDI y «Facturar» (EMITE).
+# El portal no muestra importes: el ticket se identifica por la referencia.
+nombre: domofiscal
+estado: borrador
+total_no_se_muestra: true
+pasos:
+  - ir: "{ticket.portal}"
+  - esperar: 2
+  - llenar: {"name=comprobante.folio": "{ticket.referencia_facturacion}"}
+  - clic: "texto=Buscar"
+  - esperar: 3
+  - clic: "texto=Facturar Ticket"
+  - esperar: 3
+  - llenar:
+      "name=rfc": "{perfil.rfc}"
+      "name=razonSocial": "{perfil.nombre}"
+      "name=codigoPostal": "{perfil.cp}"
+  - clic: "#mui-component-select-regimenFiscal"
+  - esperar: 1
+  - clic: "texto={perfil.regimen|regimen_nombre}"
+  - esperar: 1
+  - clic: "#mui-component-select-usoCFDI"
+  - esperar: 1
+  - clic: "texto={perfil.uso_cfdi|uso_nombre}"
+  - esperar: 1
+
+emitir:
+  - clic: "texto=Facturar"
+  - esperar: 5
+  - descargar_auto: {}

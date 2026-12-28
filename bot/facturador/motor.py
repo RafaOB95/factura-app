@@ -283,7 +283,7 @@ REGIMENES = {
     "611": "Ingresos por Dividendos", "614": "Ingresos por intereses", "615": "Ingresos por obtención de premios",
     "622": "Actividades Agrícolas, Ganaderas, Silvícolas y Pesqueras", "624": "Coordinados",
 }
-USOS_CFDI = {"G01": "Adquisición de mercancias", "G03": "Gastos en general", "S01": "Sin efectos fiscales",
+USOS_CFDI = {"G01": "Adquisición de mercancías", "G03": "Gastos en general", "S01": "Sin efectos fiscales",
              "D01": "Honorarios médicos"}
 
 PLANTILLA = re.compile(r"\{\s*([A-Za-z_][\w]*(?:\.[\w]+)*(?:\s*\|\s*\w+)*)\s*\}")
