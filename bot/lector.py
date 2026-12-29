@@ -130,6 +130,10 @@ def identificar_comercio(texto: str, rfcs: list[str]) -> tuple[str | None, str |
                     return clave, conocido
     compacto = texto.replace(" ", "")
     for clave, c in CATALOGO.items():
+        # Si el ticket trae un RFC legible que no se parece a ninguno del comercio, el alias es solo una mención
+        # (Calzedonia en «Centro Santa Fe», dirección de la tienda, 23/dic/2026): no se le asigna ese comercio.
+        if rfcs and c["rfcs"] and not any(distancia(r, k) <= 2 for r in rfcs for k in c["rfcs"]):
+            continue
         for a in c["alias"]:
             if a in texto or a.replace(" ", "") in compacto:
                 return clave, (c["rfcs"][0] if c["rfcs"] else None)
