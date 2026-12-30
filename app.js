@@ -757,7 +757,7 @@ const OCULTOS = ["aviso_operador", "reintentos_portal", "doctor_pr", "doctor_rei
                  "facturado_en", "facturado_como", "facturado_por", "foto_nitidez", "respuestas", "adjuntos",
                  // control interno del bot: el cliente no debe verlo
                  "bloqueo_antibot", "aviso_bloqueo", "doctor_verifica", "relectura_hecha", "relectura_antes", "reintentos_recientes", "revisiones",
-                 "revision_fallo", "factura_enviada", "por_correo", "comercio_clave", "duplicado_de", "total_leido", "correo_facturacion", "recuperar_xml", "recuperar_n"];
+                 "revision_fallo", "factura_enviada", "por_correo", "comercio_clave", "duplicado_de", "total_leido", "correo_facturacion", "recuperar_xml", "recuperar_n", "reintento_corto"];
 const enCelular = t => !!t.datos?.en_celular && ["requiere_usuario", "manual", "error"].includes(t.estado);
 
 function cajaCelular(t) {

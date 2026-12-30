@@ -37,6 +37,8 @@ def test_guion_falla_si_falta_un_dato():
     ("Access Denied You don't have permission. Reference #18.1453d117", "Access Denied", 403,
      {"server": "AkamaiGHost"}, "Akamai"),
     ("", "", 403, {"set-cookie": "incap_ses_1024=abc"}, "Imperva"),
+    ("The requested URL was rejected. Please consult with your administrator.\n\nYour support ID is 0000-0000",  # Edicom
+     "Error Page", 403, {}, "F5"),
 ])
 def test_reconoce_firewalls(texto, titulo, status, cab, esperado):
     assert celular.firma_antibot(texto, titulo, status, cab) == esperado
