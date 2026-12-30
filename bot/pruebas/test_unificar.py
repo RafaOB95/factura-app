@@ -46,6 +46,25 @@ def test_rfc_manda():
     assert duplicados([c, d]) == []   # mismo portal pero distinto RFC: franquicias distintas
 
 
+def test_mismo_subdominio_compartido_y_alias_comun_se_junta():
+    # Starbucks en alsea.interfactura.com (29/dic/2026): el registro del agente sin RFC se junta con el de la receta
+    a = {"clave": "alsea_interfactura_com", "nombre": "Starbucks", "alias": ["alsea.interfactura.com", "starbucks"],
+         "receta": None, "dominio": "alsea.interfactura.com", "rfcs": [], "activo": True}
+    b = {"clave": "alsea", "nombre": "alsea", "alias": ["starbucks", "domino"], "receta": "interfactura",
+         "dominio": "alsea.interfactura.com", "rfcs": ["CSI020226MN4"], "activo": True}
+    assert duplicados([a, b]) == [("alsea_interfactura_com", "alsea")]
+
+
+def test_separar_nombre():
+    from facturador.motor import separar_nombre
+    p = separar_nombre({"nombre": "RAFAEL ORIHUELA GARCIA"})
+    assert (p["nombres"], p["apellidos"]) == ("RAFAEL", "ORIHUELA GARCIA")
+    p = separar_nombre({"nombre": "MARIA DE LOS ANGELES PEREZ LOPEZ"})
+    assert p["apellidos"] == "PEREZ LOPEZ" and p["nombres"] == "MARIA DE LOS ANGELES"
+    assert separar_nombre({"nombre": "ACME SA", "nombres": "A", "apellidos": "B"})["nombres"] == "A"
+    assert "nombres" not in separar_nombre({"nombre": "JUAN PEREZ"})
+
+
 def test_dudosos_mismo_nombre_otro_rfc():
     c = {"clave": "a", "nombre": "Toks", "rfcs": ["AAA010101AAA"], "activo": True}
     d = {"clave": "b", "nombre": "TOKS S.A. de C.V.", "rfcs": ["BBB010101BBB"], "activo": True}

@@ -115,6 +115,15 @@ def mismo_comercio(a: dict, b: dict) -> bool:
     ra, rb = set(a.get("rfcs") or []), set(b.get("rfcs") or [])
     if ra and rb:
         return bool(ra & rb)   # ambos con RFC: manda el RFC (franquicias distintas tienen RFC distinto)
+    # Plataforma compartida con el MISMO subdominio y un nombre/alias en común (Starbucks en alsea.interfactura.com,
+    # 29/dic/2026: el registro del agente «alsea_interfactura_com» sin RFC nunca se juntaba con «alsea» y el ticket
+    # se quedaba sin receta).
+    da, db = (a.get("dominio") or "").lower().strip("."), (b.get("dominio") or "").lower().strip(".")
+    if da and da == db:
+        na = {limpiar_nombre(x) for x in [a.get("nombre"), *(a.get("alias") or [])]} - {""}
+        nb = {limpiar_nombre(x) for x in [b.get("nombre"), *(b.get("alias") or [])]} - {""}
+        if na & nb:
+            return True
     return (_mismo_dominio(a.get("dominio"), b.get("dominio"))
             and not es_compartido(a.get("dominio")) and not es_compartido(b.get("dominio")))
 
@@ -149,7 +158,7 @@ def dudosos(comercios: list[dict]) -> list[tuple[str, str]]:
 
 
 def _filas(conn) -> list[dict]:
-    cols = ("clave", "nombre", "rfcs", "receta", "dominio", "activo")
+    cols = ("clave", "nombre", "rfcs", "receta", "dominio", "activo", "alias")
     filas = conn.execute(f"select {', '.join(cols)} from comercios").fetchall()
     return [f if isinstance(f, dict) else dict(zip(cols, f)) for f in filas]
 

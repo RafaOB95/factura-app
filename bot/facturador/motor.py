@@ -60,6 +60,18 @@ _PATRON_OTRA = r"actualiz|recarg|refresh|reload|otra imagen|otro c[oó]digo|camb
 _PATRON_AUDIO = r"audio|escuch|sonido|\bo[ií]r\b|speaker|bocina|\.mp3|\.wav"
 
 
+def separar_nombre(perfil: dict) -> dict:
+    """Completa «nombres» y «apellidos» a partir de «nombre» cuando el perfil no los trae (persona física)."""
+    if perfil.get("nombres") and perfil.get("apellidos"):
+        return perfil
+    partes = (perfil.get("nombre") or "").split()
+    if len(partes) < 3:
+        return perfil
+    n = len(partes) - 2
+    return {**perfil, "nombres": perfil.get("nombres") or " ".join(partes[:n]),
+            "apellidos": perfil.get("apellidos") or " ".join(partes[n:])}
+
+
 def _llamar_pedir(pedir, png, **kw):
     """Compatibilidad: funciones pedir viejas solo aceptan (png) o (png, aviso)."""
     try:
@@ -1334,6 +1346,9 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     # La lectura por IA a veces nombra «tienda» lo que las recetas llaman sucursal_codigo (Starbucks, 29/dic/2026).
     if ticket.get("tienda") and not ticket.get("sucursal_codigo"):
         ticket = {**ticket, "sucursal_codigo": ticket["tienda"]}
+    # Starbucks/Alsea (29/dic/2026): el portal pide Nombres y Apellidos por separado y el perfil solo trae «nombre».
+    # Si faltan, se parten (los dos últimos renglones son apellidos: «RAFAEL ORIHUELA GARCIA»).
+    perfil = separar_nombre(perfil)
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
