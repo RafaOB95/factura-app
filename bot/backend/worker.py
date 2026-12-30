@@ -1229,7 +1229,10 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
 def registrar_adjuntos(conn, almacen, t: dict, worker: str) -> str:
     """Factura que el usuario subió desde la app (PDF y/o XML): misma validación que si la bajara el bot."""
     perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
-    c = rutear(conn, t) or {"clave": None, "nombre": t["datos"].get("comercio") or "comercio", "rfcs": []}
+    sin_ruteo = {"clave": None, "nombre": t["datos"].get("comercio") or "comercio", "rfcs": []}
+    # Factura que llegó por correo: elegir_ticket ya la casó con este ticket (RFC del cliente, total y fecha). Un
+    # ruteo equivocado (Calzedonia en Centro Santa Fe, 29/dic) la rechazaba por "emisor distinto" aunque fuera la buena.
+    c = sin_ruteo if t["datos"].get("por_correo") else (rutear(conn, t) or sin_ruteo)
     with tempfile.TemporaryDirectory() as tmp:
         res = motor.Resultado(estado="emitido", receta="adjunto")
         for ruta in t["datos"]["adjuntos"]:
