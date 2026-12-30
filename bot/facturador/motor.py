@@ -1331,6 +1331,9 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     salida.mkdir(parents=True, exist_ok=True)
     nombre = receta.get("nombre", "receta")
     res = Resultado(estado="error", receta=nombre)
+    # La lectura por IA a veces nombra «tienda» lo que las recetas llaman sucursal_codigo (Starbucks, 29/dic/2026).
+    if ticket.get("tienda") and not ticket.get("sucursal_codigo"):
+        ticket = {**ticket, "sucursal_codigo": ticket["tienda"]}
     ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),

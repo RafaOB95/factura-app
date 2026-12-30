@@ -37,6 +37,8 @@ walmart:
   modo: auto
 
 alsea:
+  rfc: [CSI020226MN4]   # Café Sirena (Starbucks), ticket real 29/dic/2026
+  dominio: alsea.interfactura.com
   alias: [starbucks, domino, burger king, chili's, chilis, p.f. chang, cheesecake factory,
           italianni, vips, it's just wings, chipotle]
   receta: interfactura
