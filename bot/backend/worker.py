@@ -1266,6 +1266,13 @@ def factura_de_otro_ticket(conn, t: dict, worker: str, uuid: str) -> str:
     return terminar(conn, t, worker, "manual", f"el folio fiscal {uuid} ya estaba registrado en otro ticket: revisar")
 
 
+def totales_facturables(t: dict) -> list[float]:
+    """Importes correctos para la factura de este ticket además del pagado: sin la propina o sin el cargo por servicio
+    (El Bajío, 30/dic/2026: pagó 940.50 con 85.50 de propina y la factura es de 855.00)."""
+    return [v for v in correo.totales_de({**(t.get("datos") or {}), "total": t.get("total")})
+            if t.get("total") is None or abs(v - float(t["total"])) > 0.01]
+
+
 def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     xml = next((Path(a) for a in res.archivos if a.lower().endswith((".xml", ".zip"))), None)
     pdf = next((Path(a) for a in res.archivos if a.lower().endswith(".pdf")), None)
@@ -1295,7 +1302,8 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     estricto = comercio.get("origen") == "agente"
     problemas = cfdi.validar(c, rfc_receptor=perfil["rfc"], uso_cfdi=t["uso_cfdi"],
                              nombre=perfil.get("nombre"), cp=perfil.get("cp"), regimen=perfil.get("regimen"),
-                             total_ticket=float(t["total"]) if (t["total"] is not None and estricto) else None)
+                             total_ticket=float(t["total"]) if (t["total"] is not None and estricto) else None,
+                             otros_totales=totales_facturables(t))
     if not estricto and c.total and (t["total"] is None or abs(float(t["total"]) - float(c.total)) > 0.01):
         datos = {**t["datos"], "total": float(c.total), "total_leido": t["total"] and float(t["total"])}
         conn.execute("update tickets set datos = %s where id = %s", (json.dumps(datos, ensure_ascii=False, default=str), t["id"]))
@@ -1390,7 +1398,10 @@ def guardar_solo_pdf(conn, almacen, t, worker, perfil, comercio, pdf: Path) -> s
     problemas += otros
     total = float(t["total"]) if t["total"] is not None else None
     total_pdf = total_de_pdf(texto)
-    if total is not None and not any(f in texto for f in (f"{total:,.2f}", f"{total:.2f}")):
+    sale = lambda v: f"{v:,.2f}" in texto or f"{v:.2f}" in texto
+    if total is not None and not sale(total):
+        total = next((v for v in totales_facturables(t) if sale(v)), total)      # sin la propina o el cargo por servicio
+    if total is not None and not sale(total):
         if comercio.get("origen") != "agente" and total_pdf:
             # Portal de catálogo: identifica el ticket por sus códigos y cobra lo que dice su sistema.
             # El total oficial es el de la factura; el del ticket pudo leerse mal.

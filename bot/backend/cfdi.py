@@ -103,9 +103,10 @@ def leer(contenido: bytes) -> CFDI:
 def validar(c: CFDI, *, rfc_receptor: str, total_ticket: float | None,
             rfc_emisor: str | None = None, uso_cfdi: str | None = None,
             nombre: str | None = None, cp: str | None = None, regimen: str | None = None,
-            tolerancia: Decimal = Decimal("1.00")) -> list[str]:
+            tolerancia: Decimal = Decimal("1.00"), otros_totales: list[float] = ()) -> list[str]:
     """Devuelve una lista de problemas. Vacía = la factura es la que pedimos (CFDI 4.0: nombre, CP y
-    régimen del receptor deben ser los de su constancia; si no, la factura no sirve para deducir)."""
+    régimen del receptor deben ser los de su constancia; si no, la factura no sirve para deducir).
+    `otros_totales`: importes que también son correctos para ese ticket (sin la propina, sin el cargo por servicio)."""
     problemas = []
     if nombre and c.receptor_nombre is not None and _norm(c.receptor_nombre) != _norm(nombre):
         problemas.append(f"nombre del receptor «{c.receptor_nombre}» y en tu perfil es «{nombre}»")
@@ -121,7 +122,7 @@ def validar(c: CFDI, *, rfc_receptor: str, total_ticket: float | None,
         problemas.append(f"receptor {c.receptor_rfc} no es {rfc_receptor}")
     if rfc_emisor and c.emisor_rfc != rfc_emisor.upper():
         problemas.append(f"emisor {c.emisor_rfc} no coincide con el ticket ({rfc_emisor})")
-    if total_ticket is not None and abs(c.total - Decimal(str(total_ticket))) > tolerancia:
+    if total_ticket is not None and all(abs(c.total - Decimal(str(x))) > tolerancia for x in (total_ticket, *otros_totales)):
         problemas.append(f"total {c.total} no cuadra con el ticket ({total_ticket})")
     return problemas
 
