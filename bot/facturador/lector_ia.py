@@ -131,7 +131,8 @@ def leer(foto) -> dict:
 
 
 # --------------------------------------------------------------------------- relectura enfocada
-def releer(foto, campos: dict[str, str], motivo: str, correr=subprocess.run) -> dict[str, str]:
+def releer(foto, campos: dict[str, str], motivo: str, correr=subprocess.run,
+           instruccion: str | None = None) -> dict[str, str]:
     """
     El portal rechazó el ticket ("no encontrado", "debe tener 18 dígitos"...): se vuelve a leer la foto
     mirando SOLO los números que usa el portal. Devuelve {campo: valor} con lo que se ve impreso (puede ser
@@ -144,8 +145,8 @@ def releer(foto, campos: dict[str, str], motivo: str, correr=subprocess.run) -> 
              "SOLO estos campos (entre paréntesis lo que leímos antes, que puede tener un dígito de más, de menos "
              "o confundido, p. ej. 0/8, 1/7, 5/6; revisa también el número bajo el código de barras):\n"
              + "\n".join(f"- {k} (antes: {v})" for k, v in campos.items())
-             + "\nDevuelve cada número tal como está impreso, sin espacios. Si no se ve completo, déjalo vacío."
-             + (PARTES if len(fotos) > 1 else ""))
+             + "\nDevuelve cada número tal como está impreso, sin espacios. Si no se ve completo, déjalo vacío.")
+    texto = (instruccion or texto) + (PARTES if len(fotos) > 1 else "")
     if os.environ.get("ANTHROPIC_API_KEY"):
         import anthropic
         modelo = os.environ.get("AGENTE_MODELO", "claude-sonnet-5-5")
@@ -173,6 +174,20 @@ def releer(foto, campos: dict[str, str], motivo: str, correr=subprocess.run) -> 
             raise RuntimeError(str(res.get("result"))[:300])
         salida = res.get("structured_output") or json.loads(res.get("result") or "{}")
     return {k: re.sub(r"\s+", "", str(v)) for k, v in salida.items() if k in campos and str(v or "").strip()}
+
+
+def releer_direccion(foto, antes: str, correr=subprocess.run) -> list[str]:
+    """La página para facturar que leímos no abre: se vuelve a mirar en la foto, letra por letra. Devuelve las lecturas
+    posibles, de la más a la menos segura (la misma de antes si así está impresa)."""
+    d = releer(foto, {"portal": antes, "portal_2": ""}, "", correr, instruccion=(
+        "Eres el lector de tickets de una app de facturación en México. La página para facturar que leímos en este "
+        f"ticket no abre: «{antes[:300]}». Vuelve a mirar en la foto la dirección impresa, letra por letra. Puede venir "
+        "partida en dos o más renglones: únela sin espacios. Fíjate en lo que se confunde: 1/l/i, 0/o, 5/s, 8/b, rn/m, "
+        "y en puntos, guiones y diagonales.\n- portal: la dirección tal como está impresa.\n- portal_2: si alguna letra "
+        "es dudosa, la segunda lectura más probable; si no hay duda, vacío.\nSolo lo que se ve en la foto: no la "
+        "completes con lo que sepas del comercio. Si no se ve ninguna, deja los dos vacíos."))
+    urls = [d[k].lower() if "/" not in d[k].split("//")[-1] else d[k] for k in ("portal", "portal_2") if "." in d.get(k, "")]
+    return list(dict.fromkeys(u if u.lower().startswith("http") else "https://" + u.lstrip("/") for u in urls))
 
 
 def responder_pregunta(foto, motivo: str, campos: list[dict], datos: dict, captura: bytes | None = None) -> dict:

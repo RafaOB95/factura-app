@@ -20,8 +20,11 @@ import os
 import re
 import time
 import unicodedata
+from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout
 
@@ -488,6 +491,162 @@ def portal_conocido(ticket: dict) -> str | None:
     return next((u for k, u in PORTALES.items() if k in nombre), None)
 
 
+def _dominio_base(host: str) -> str:
+    """El dominio registrado, sin subdominios: webportal.edicomgroup.com → edicomgroup.com; cw.pos.mx → pos.mx."""
+    p = host.lower().split(".")
+    return ".".join(p[-3:] if len(p) > 2 and p[-2] in ("com", "org", "net", "gob", "edu") and len(p[-1]) == 2 else p[-2:])
+
+
+@lru_cache(maxsize=1)
+def hosts_conocidos() -> frozenset[str]:
+    """Direcciones de portales que nuestras recetas ya usan."""
+    base = Path(__file__).resolve().parent
+    textos = [f.read_text(encoding="utf-8") for f in [*base.glob("recetas/*.yaml"), *base.glob("celular/*.yaml"),
+                                                       base / "comercios.yaml"]]
+    return frozenset(re.findall(r"https?://([a-z0-9][a-z0-9.\-]*\.[a-z]{2,})", "\n".join([*textos, *PORTALES.values()]).lower()))
+
+
+def direcciones_parecidas(url: str | None) -> list[str]:
+    """La dirección del ticket no abre: ¿cuál pudo ser? Primero los servidores que ya conocemos de esa misma
+    plataforma y luego el mismo sin los dígitos que sobran (Six Flags, 30/dic/2026: «webportal01» en vez de
+    «webportal», la que ya usábamos con Cinemex y American Eagle).
+    Solo cambia el subdominio: nunca otro dominio, porque ahí se escriben los datos fiscales del cliente."""
+    u = urlsplit(url or "")
+    host = (u.hostname or "").lower()
+    if "." not in host or re.fullmatch(r"[\d.]+", host):
+        return []
+    base = _dominio_base(host)
+    sub = host[:-len(base)].rstrip(".")
+    conocidos = sorted((h for h in hosts_conocidos() if _dominio_base(h) == base),
+                       key=lambda h: (-SequenceMatcher(None, h, host).ratio(), h))
+    limpios = [re.sub(r"\d+(?=\.|$)", "", sub), re.sub(r"(?:^|(?<=\.))\d+", "", sub)] if sub else []
+    hosts = [*conocidos, *(f"{s}.{base}" for s in limpios if s.strip("."))]
+    return [urlunsplit((u.scheme or "https", h, u.path, u.query, "")) for h in dict.fromkeys(hosts) if h != host][:4]
+
+
+# Lo que el lector confunde en una foto (en una dirección casi siempre la buena es la letra)
+CONFUSIONES = (("1", "l"), ("1", "i"), ("0", "o"), ("5", "s"), ("8", "b"), ("rn", "m"), ("vv", "w"))
+SUBDOMINIOS = ("facturacion", "factura", "facturas", "facturacionelectronica", "facturaelectronica", "cfdi")
+MAX_DIRECCIONES, SEGUNDOS_DIRECCIONES = 24, 90
+
+
+def _lecturas(s: str) -> list[str]:
+    """Otras formas de leer el mismo texto: 0xx0 → oxxo, webporta1 → webportal."""
+    todas = s
+    for a, b in (("1", "l"), ("0", "o"), ("5", "s"), ("8", "b"), ("rn", "m"), ("vv", "w")):
+        todas = todas.replace(a, b)
+    return [x for x in dict.fromkeys([*(s.replace(a, b) for a, b in CONFUSIONES), todas]) if x != s]
+
+
+def direcciones_probables(url: str | None) -> list[str]:
+    """Combinaciones para un portal que no conocemos, de la más a la menos probable: otra lectura de las letras, con y
+    sin «www», la carpeta de arriba o la portada, y los subdominios que se usan para facturar. Al final, otra lectura
+    del dominio mismo (esas solo se aceptan si la página nombra al comercio)."""
+    u = urlsplit(url or "")
+    host = (u.hostname or "").lower()
+    if "." not in host or re.fullmatch(r"[\d.]+", host):
+        return []
+    base = _dominio_base(host)
+    sub = host[:-len(base)].rstrip(".")
+
+    def arma(h, ruta=u.path, query=u.query, esquema=None):
+        return urlunsplit((esquema or u.scheme or "https", h, ruta, query, ""))
+    partes = [x for x in u.path.split("/") if x]
+    carpetas = ["/" + "/".join(partes[:n]) + "/" for n in range(len(partes) - 1, 0, -1)] + ["/"]
+    salida = [arma(f"{x}.{base}") for x in _lecturas(sub)]
+    salida.append(arma(base if sub == "www" else f"www.{base}" if not sub else f"{sub}.{base}",
+                       esquema=None if sub in ("", "www") else "http" if u.scheme == "https" else "https"))
+    salida += [arma(host, r, "") for r in carpetas]
+    salida += [arma(f"{x}.{base}", "/", "") for x in SUBDOMINIOS]
+    salida += [arma(f"www.{base}", "/facturacion", ""), arma(f"www.{base}", "/", "")]
+    nombre, _, fin = base.partition(".")
+    otros = [f"{x}.{fin}" for x in _lecturas(nombre)]
+    otros += [f"{nombre}.{f}" for f in ("com.mx", "mx", "com") if f != fin]
+    sub = (_lecturas(sub) or [sub])[-1]      # si el dominio se leyó mal, el subdominio también pudo leerse mal
+    salida += [arma(f"{sub}.{o}" if sub else o) for o in otros]
+    return [x for x in dict.fromkeys(salida) if x != url]
+
+
+def _texto_cargado(page, segundos: float = 4) -> str:
+    """El texto y el título de la página; espera un poco porque muchos portales lo pintan después de abrir."""
+    limite = time.time() + segundos
+    while True:
+        try:
+            t = f"{page.title()}\n{motor.texto_pagina(page)}"
+        except Exception:
+            t = ""
+        if ES_FACTURACION.search(t) or time.time() > limite:
+            return t
+        time.sleep(0.5)
+
+
+ES_FACTURACION = re.compile(r"factura|cfdi|\brfc\b|n[uú]mero de ticket", re.I)
+NO_ES_PAGINA = re.compile(r"\b404\b|not found|p[aá]gina no (encontrada|existe)|no se encontr[oó] la p[aá]gina|"
+                          r"dominio .{0,20}(en|a la) venta|domain .{0,20}for sale", re.I)
+GENERICAS = {"estacion", "servicio", "servicios", "tienda", "tiendas", "restaurante", "cafeteria", "farmacia", "farmacias",
+             "estacionamiento", "centro", "comercial", "plaza", "mexico", "grupo", "sucursal", "hotel", "super"}
+
+
+def nombra_al_comercio(texto: str, ticket: dict) -> bool:
+    """La página dice el RFC del emisor o el nombre del comercio (sin contar palabras comunes como «tienda»)."""
+    def limpio(x):
+        return unicodedata.normalize("NFKD", str(x or "")).encode("ascii", "ignore").decode().lower()
+    t, rfc = limpio(texto), limpio(ticket.get("rfc_emisor"))
+    if len(rfc) >= 12 and rfc in t:
+        return True
+    palabras = [w for w in re.findall(r"[a-z0-9]{3,}", limpio(ticket.get("comercio"))) if w not in GENERICAS]
+    return any(len(w) > 3 for w in palabras) and all(re.search(rf"\b{w}\b", t) for w in palabras)
+
+
+def corregir_direccion(page, url: str, ticket: dict | None = None, log=print, releer=None) -> str | None:
+    """La dirección del ticket no abrió: busca la correcta. Primero se vuelve a leer en la foto (`releer`), luego las que
+    ya conocemos (de esa plataforma o de la cadena) y al final combinaciones probables de lo que dice la foto, hasta dar
+    con una que sea de facturación; None si ninguna."""
+    from .celular import firma_antibot
+    # Si lo que salió fue un bloqueo del portal no se anda buscando por dónde entrar: solo se revisa si la dirección
+    # estaba mal escrita contra las que ya usamos.
+    try:
+        bloqueo = firma_antibot(motor.texto_pagina(page), page.title())
+    except Exception:
+        bloqueo = None
+    en_la_foto = []
+    if releer:
+        try:
+            en_la_foto = [x for x in releer(url) or [] if x]
+        except Exception as e:
+            log(f"[agente] no se pudo releer la dirección en la foto: {type(e).__name__}: {str(e)[:150]}")
+    leidas = [*en_la_foto, url]      # manda lo que se ve en la foto; la primera lectura queda al final
+    impresos = {_dominio_base((urlsplit(x).hostname or "").lower()) for x in leidas}
+    parecidas = [y for x in leidas for y in direcciones_parecidas(x)]
+    probables = [] if bloqueo else [y for x in leidas for y in direcciones_probables(x)]
+    candidatas = [*en_la_foto, *parecidas, portal_conocido(ticket or {}), *probables]
+    limite, respaldo = time.time() + SEGUNDOS_DIRECCIONES, None
+    for otra in [x for x in dict.fromkeys(candidatas) if x and x != url][:MAX_DIRECCIONES]:
+        if time.time() > limite:
+            break
+        try:
+            if not url_responde(page, otra, espera=12):
+                continue
+        except PortalLento:
+            continue
+        host = urlsplit(otra).hostname
+        if host in hosts_conocidos():
+            log(f"[agente] {url} no abre; la buena es {otra}")
+            return otra
+        texto = _texto_cargado(page)
+        if NO_ES_PAGINA.search(texto[:600]) or firma_antibot(texto):
+            continue
+        if _dominio_base(host) not in impresos and not nombra_al_comercio(texto, ticket or {}):
+            continue      # otro dominio que no dice ser del comercio: ahí no se escriben los datos del cliente
+        if ES_FACTURACION.search(texto):
+            log(f"[agente] {url} no abre; se encontró {otra}")
+            return otra
+        respaldo = respaldo or otra      # abre, pero no habla de facturas (la portada): sirve para buscar desde ahí
+    if respaldo:
+        log(f"[agente] {url} no abre; se busca desde {respaldo}")
+    return respaldo
+
+
 class PortalLento(Exception):
     """El portal existe pero no terminó de cargar: se reintenta más tarde, nunca se descarta la URL."""
 
@@ -546,7 +705,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                         autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
                         preguntar=None, respuestas: dict | None = None, guardar_perfil=None,
                         verificado: bool = False, pista: str | None = None,
-                        vivo=None) -> tuple[Resultado, dict | None, str | None]:
+                        vivo=None, releer_direccion=None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -577,10 +736,16 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         motor.escuchar_dialogos(page, ag.ctx)
         try:
             if not emitir:
-                # La URL impresa puede venir mal leída: si no abre, se usa el portal conocido de la cadena
+                # La URL impresa puede venir mal leída: si no abre, se vuelve a leer en la foto y se busca la correcta
+                # (las que ya conocemos de esa plataforma o de la cadena, y combinaciones probables)
                 if url and not url_responde(page, url, espera=min(60 * paciencia, 180)):
-                    log(f"[agente] {url} no abre; se busca el portal de la cadena")
-                    url = None
+                    otra = corregir_direccion(page, url, ag.ticket, log, releer_direccion)
+                    if otra:
+                        res.bitacora.append(f"la dirección del ticket no abre ({url}); se usó {otra}")
+                        ag.ticket["portal"] = res.datos["portal_corregido"] = otra
+                    else:
+                        log(f"[agente] {url} no abre; se busca el portal de la cadena")
+                    url = otra
                 if not url:
                     url = portal_conocido(ticket)
                 if url:

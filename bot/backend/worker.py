@@ -366,6 +366,15 @@ def fotos_del_ticket(almacen, t: dict) -> list[bytes]:
     return [almacen.bajar(t["foto_path"])] + [almacen.bajar(r) for r in extra]
 
 
+def releer_direccion_en_foto(almacen, t: dict, antes: str) -> list[str]:
+    """La página para facturar que leímos no abre: qué dirección se ve en la foto (la más segura primero)."""
+    if not t.get("foto_path"):
+        return []
+    from facturador import lector_ia
+    fotos = fotos_del_ticket(almacen, t)
+    return lector_ia.releer_direccion(fotos if len(fotos) > 1 else fotos[0], antes)
+
+
 def hay_que_leer(t: dict) -> bool:
     d = t["datos"] or {}
     # Sin datos, o la app dijo que solo mandó la foto (capturado_por = foto)
@@ -776,6 +785,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     log=lambda m: print(f"[{worker}] {m}", flush=True), autorizar=autorizar_auto,
                     paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
                     guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
+                    releer_direccion=lambda antes: releer_direccion_en_foto(almacen, t, antes),
                     pista=pista_para_agente(t, None, None) or None)
                 origen = "agente"
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
@@ -848,6 +858,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                         autorizar=autorizar_rep if emitiendo else None,
                         paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
                         guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
+                        releer_direccion=lambda antes: releer_direccion_en_foto(almacen, t, antes),
                         pista=pista_para_agente(t, receta, falla))
                     origen = "reparacion"
                     if res.estado in ("simulado", "emitido") and receta_nueva:
@@ -872,6 +883,13 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             if res.captura and Path(res.captura).exists():
                 captura = almacen.subir(f"tickets/{t['user_id']}/{t['id']}_error.png",
                                         Path(res.captura).read_bytes(), "image/png")
+
+            if res.datos.get("portal_corregido"):
+                # La dirección del ticket no abría y se encontró la buena: queda guardada para los reintentos, y para
+                # no tomar la mala por un portal que nos bloquea
+                t["datos"] = {**(t["datos"] or {}), "portal": res.datos["portal_corregido"]}
+                conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                             (json.dumps({"portal": res.datos["portal_corregido"]}), t["id"]))
 
             if res.estado not in ("simulado", "emitido", "requiere_usuario"):
                 diagnosticar(conn, t, c, res, origen, receta)

@@ -30,6 +30,12 @@ american_eagle:   # portal Edicom; verificado 2026-12-23 (el ticket de ese día 
   receta: american_eagle
   modo: auto
 
+six_flags:   # portal Edicom; pide número y fecha del ticket (pantalla vista el 30/dic/2026)
+  rfc: [VSC8609016J2]
+  alias: [six flags, sixflags]
+  receta: six_flags
+  modo: auto
+
 walmart:
   rfc: [NWM9709244W4]
   alias: [walmart, bodega aurrera, sam's, sams club]
