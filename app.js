@@ -766,7 +766,9 @@ function cajaCelular(t) {
     `<dt>${esc(k)}</dt><dd><button class="btn chico" data-copiar="${esc(v)}">${esc(v)}</button></dd>`).join("");
   return `<div class="caja aviso"><p><b>Este portal solo deja facturar desde tu celular.</b></p>
     <p class="mini">${auto ? "Lo abrimos aquí y llenamos todo por ti. Tú revisas y tocas «Facturar»."
-                           : "Ábrelo y captura estos datos (toca uno para copiarlo)."}</p>
+      : esNativa() && window.cordova?.InAppBrowser
+        ? "Se abre aquí mismo. Si pide «No soy un robot», márcalo tú. Para llenar: toca un campo y luego el dato en la barra de abajo."
+        : "Ábrelo y captura estos datos (toca uno para copiarlo)."}</p>
     <button class="btn prim full" data-celular>${auto ? "Facturar desde mi celular" : "Abrir el portal"}</button>
     ${auto ? `<details><summary class="mini">Ver los datos</summary><dl>${filas}</dl></details>` : `<dl>${filas}</dl>`}
     <button class="btn full" data-ya-facture>Ya la facturé</button></div>`;
@@ -785,7 +787,12 @@ function facturarEnCelular(t) {
   const ref = IAB.open(ec.portal, "_blank",
     "location=yes,hidenavigationbuttons=no,closebuttoncaption=Cerrar,toolbarposition=top,clearcache=no");
   let desde = 0, listo = false;
-  const inyectar = () => G && ref.executeScript({ code: `(${llenadorPortal.toString()})(${JSON.stringify(G)}, ${desde});` });
+  const inyectar = () => {
+    // Texto seguro dentro de un <script>: los datos van como JSON, nunca como código
+    const json = v => JSON.stringify(v).replace(/</g, "\\u003c").replace(/[\u2028\u2029]/g, "");
+    if (ec.copiar?.length) ref.executeScript({ code: `(${barraPortal.toString()})(${json(ec.copiar)});` });
+    if (G) ref.executeScript({ code: `(${llenadorPortal.toString()})(${json(G)}, ${desde});` });
+  };
   ref.addEventListener("loadstop", inyectar);
   const reloj = setInterval(() => {
     if (!G || listo) return;
@@ -916,6 +923,78 @@ function llenadorPortal(G, desde) {
     } catch (e) { fx.estado = "atorado"; fx.msg = String(e).slice(0, 200); vigilar(); }
     finally { fx.corriendo = false; }
   })();
+}
+
+/* Se inyecta EN EL PORTAL (navegador dentro de la app): autocontenida, se pasa como texto. Barra con los datos del
+   ticket: la persona toca un campo, toca el dato y se llena, sin copiar y pegar. Sirve en cualquier portal, sin
+   conocerlo. La verificación («No soy un robot») y el botón final siempre los toca la persona. */
+function barraPortal(datos) {
+  if (window.__fxBarra) return;
+  window.__fxBarra = true;
+  const ES_CAMPO = "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=file]), textarea, select";
+  const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  let campo = null;
+  document.addEventListener("focusin", e => { if (e.target.matches?.(ES_CAMPO)) { campo = e.target; pista(""); } }, true);
+
+  // La fecha viene AAAA-MM-DD; cada portal la pide a su modo
+  function comoLaPide(el, v) {
+    const f = /^(\d{4})-(\d\d)-(\d\d)$/.exec(v);
+    if (!f || el.type === "date") return v;
+    const p = norm(el.placeholder || el.getAttribute("aria-label"));
+    if (/^(yyyy|aaaa)/.test(p)) return p.includes("/") ? v.replace(/-/g, "/") : v;
+    if (/^mm/.test(p)) return `${f[2]}/${f[3]}/${f[1]}`;
+    return p.includes("dd-mm") ? `${f[3]}-${f[2]}-${f[1]}` : `${f[3]}/${f[2]}/${f[1]}`;
+  }
+  function llenar(el, v) {
+    if (el.tagName === "SELECT") {
+      const t = norm(v), ops = [...el.options].filter(o => o.value !== "");
+      const o = ops.find(o => o.value === v || norm(o.text) === t) || ops.find(o => norm(o.text).startsWith(t)) || ops.find(o => norm(o.text).includes(t));
+      if (!o) return false;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, o.value);
+      ["input", "change"].forEach(e => el.dispatchEvent(new Event(e, { bubbles: true })));
+      return true;
+    }
+    if (el.readOnly || el.disabled) return false;
+    const x = comoLaPide(el, v), proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, x);
+    ["input", "change"].forEach(e => el.dispatchEvent(new Event(e, { bubbles: true })));
+    return norm(el.value) !== "";
+  }
+
+  const caja = document.createElement("div"), sombra = caja.attachShadow({ mode: "closed" });   // sin mezclar estilos con el portal
+  caja.id = "__fxBarra";
+  caja.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:2147483646";
+  const el = (tag, css, txt) => { const x = document.createElement(tag); x.style.cssText = css; if (txt != null) x.textContent = txt; return x; };
+  const F = "font:600 14px/1.25 -apple-system,system-ui,sans-serif;";
+  const panel = el("div", F + "background:#0f172a;color:#fff;padding:10px 12px calc(10px + env(safe-area-inset-bottom));box-shadow:0 -6px 24px #0006");
+  const alto = el("div", "display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px");
+  const guia = el("div", "font-weight:500;font-size:13px;color:#cbd5e1", "");
+  const plegar = el("button", F + "background:#334155;color:#fff;border:0;border-radius:8px;padding:8px 12px;flex:none", "Ocultar");
+  const lista = el("div", "display:flex;gap:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px");
+  const NORMAL = "Toca un campo del portal y luego el dato.";
+  let reloj = 0;
+  function pista(t) { clearTimeout(reloj); guia.textContent = t || NORMAL; if (t) reloj = setTimeout(() => { guia.textContent = NORMAL; }, 4000); }
+  plegar.addEventListener("click", () => { const v = lista.style.display !== "none"; lista.style.display = v ? "none" : "flex"; plegar.textContent = v ? "Mis datos" : "Ocultar"; });
+  for (const [k, v] of datos) {
+    const b = el("button", F + "background:#fff;color:#0f172a;border:0;border-radius:10px;padding:8px 12px;text-align:left;flex:none;max-width:240px");
+    b.append(el("div", "font-size:11px;font-weight:500;color:#475569", k), el("div", "white-space:nowrap;overflow:hidden;text-overflow:ellipsis", v));
+    // Sin esto el campo pierde el foco (y se cierra el teclado) al tocar la barra
+    b.addEventListener("mousedown", e => e.preventDefault());
+    b.addEventListener("click", () => {
+      if (!campo || !campo.isConnected) { navigator.clipboard?.writeText(v).then(() => pista("Copiado. Toca el campo y pégalo."), () => pista("Primero toca el campo donde va.")); return; }
+      if (llenar(campo, v)) { b.style.background = "#bbf7d0"; pista(`${k}: listo.`); }
+      else { navigator.clipboard?.writeText(v).catch(() => {}); pista(`«${k}» no se pudo poner ahí. Escógelo a mano.`); }
+    });
+    lista.appendChild(b);
+  }
+  pista("");
+  alto.append(guia, plegar); panel.append(alto, lista); sombra.appendChild(panel);
+  // El teclado del iPhone tapa lo que está pegado abajo: la barra sube con él
+  const vv = window.visualViewport;
+  const acomodar = () => { if (vv) caja.style.bottom = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) + "px"; };
+  if (vv) { vv.addEventListener("resize", acomodar); vv.addEventListener("scroll", acomodar); acomodar(); }
+  const poner = () => { if (document.body && !caja.isConnected) document.body.appendChild(caja); };
+  poner(); setInterval(poner, 1000);      // algunos portales rehacen toda la página
 }
 
 /* ------------------------------------------------------------------ app nativa (movil/: Capacitor) */
