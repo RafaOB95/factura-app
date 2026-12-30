@@ -113,3 +113,19 @@ def test_recuperar_nunca_toca_el_boton_que_factura():
         assert not clics & {"#btn_generar_factura", "texto=Aceptar", "texto=Facturar"}, f.name
         assert clics.isdisjoint({str(p["clic"]) for p in r["emitir"][:1] if "clic" in p}), f.name
     assert con >= 2
+
+
+def test_recupera_de_una_en_una():
+    """30/dic/2026: los tres trabajadores entraron a la vez al mismo portal y contestó «Security violation»."""
+    from contextlib import nullcontext
+    from backend import worker
+
+    class Ocupado(Conn):
+        def transaction(self):
+            return nullcontext()
+
+        def fetchone(self):
+            return {"si": False}
+    c = Ocupado()
+    assert worker.recuperar_xml(c, None, "w") is None
+    assert len(c.sql) == 1 and "advisory" in c.sql[0][0]   # con el candado tomado no toca ningún ticket
