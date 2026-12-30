@@ -754,7 +754,10 @@ async function reducir(file, area = 6e6, calidad = 0.85) {
 // abren normal en el navegador de una persona. El bot deja el ticket en datos.en_celular: la app abre el portal en un
 // navegador DENTRO de la app (plugin InAppBrowser), lo llena con el guion y el cliente toca «Facturar».
 const OCULTOS = ["aviso_operador", "reintentos_portal", "doctor_pr", "doctor_reintentado", "intento_emitir", "corregido_por_doctor", "doctor_pedido", "en_celular", "escaner", "intentos_ia", "revision_pedida", "doctor_sesion", "nota_portal",
-                 "facturado_en", "facturado_como", "facturado_por", "foto_nitidez", "respuestas", "adjuntos"];
+                 "facturado_en", "facturado_como", "facturado_por", "foto_nitidez", "respuestas", "adjuntos",
+                 // control interno del bot: el cliente no debe verlo
+                 "bloqueo_antibot", "aviso_bloqueo", "doctor_verifica", "relectura_hecha", "relectura_antes", "reintentos_recientes", "revisiones",
+                 "revision_fallo", "factura_enviada", "por_correo", "comercio_clave", "duplicado_de", "total_leido", "correo_facturacion"];
 const enCelular = t => !!t.datos?.en_celular && ["requiere_usuario", "manual", "error"].includes(t.estado);
 
 function cajaCelular(t) {

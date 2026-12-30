@@ -83,6 +83,35 @@ def agregar_nuevos(conn) -> int:
     return n
 
 
+def sincronizar(conn) -> int:
+    """Lleva a la base lo que un arreglo corrigió en comercios.yaml para comercios que YA existían: RFC, alias,
+    variables, dominio y plazo. Antes solo se daban de alta los nuevos, así que el doctor decía «aplicado» y el bot
+    seguía con los datos viejos (Starbucks sin `marca` entró a la página de Domino's, 30/dic/2026).
+    Solo suma: no quita RFC ni alias puestos a mano y no toca receta, modo ni activo."""
+    datos = yaml.safe_load((RAIZ / "facturador" / "comercios.yaml").read_text(encoding="utf-8"))
+    n = 0
+    for clave, c in datos.items():
+        plazo = c.get("plazo") or PLAZOS.get(clave)
+        v = {"clave": clave, "rfcs": [r.upper() for r in c.get("rfc", [])], "alias": list(c.get("alias", [])),
+             "variables": json.dumps(c.get("variables") or {}), "dominio": c.get("dominio"),
+             "plazo": json.dumps(plazo) if plazo else None}
+        n += conn.execute(
+            """update comercios set
+                 rfcs = (select coalesce(array_agg(distinct x), '{}')
+                           from unnest(coalesce(rfcs, '{}') || %(rfcs)s::text[]) x),
+                 alias = (select coalesce(array_agg(distinct x), '{}')
+                            from unnest(coalesce(alias, '{}') || %(alias)s::text[]) x),
+                 variables = coalesce(variables, '{}'::jsonb) || %(variables)s::jsonb,
+                 dominio = coalesce(dominio, %(dominio)s::text),
+                 plazo = coalesce(plazo, %(plazo)s::jsonb)
+               where clave = %(clave)s and (
+                 not coalesce(rfcs, '{}') @> %(rfcs)s::text[] or not coalesce(alias, '{}') @> %(alias)s::text[]
+                 or not coalesce(variables, '{}'::jsonb) @> %(variables)s::jsonb
+                 or (dominio is null and %(dominio)s::text is not null)
+                 or (plazo is null and %(plazo)s::jsonb is not null))""", v).rowcount
+    return n
+
+
 # Plataformas que facturan para MUCHOS comercios con el mismo sitio: ahí el dominio no identifica al comercio
 # (solo el RFC). Se usan para no juntar dos negocios distintos.
 PLATAFORMAS_COMPARTIDAS = ("parrot.rest", "arkios.tax", "interfactura.com", "emite.mx", "cfdinova.com.mx",

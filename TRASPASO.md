@@ -3,7 +3,7 @@
 Documento para que cualquier persona o asistente de IA (Claude, ChatGPT/Codex, un programador) pueda retomar el
 proyecto sin el historial de chats. **Quien haga cambios importantes, que actualice este archivo.**
 
-Última actualización: 16/dic/2026.
+Última actualización: 30/dic/2026.
 
 ## Qué es
 
@@ -70,9 +70,12 @@ independientes (régimen 612 / RESICO).
   tabla `comercios`.
 - `bot/facturador/agente.py`: agente de IA que navega portales nuevos sin receta.
 - `bot/backend/doctor.py`: cuando un ticket falla, Claude en el servidor intenta arreglar la receta y abre un PR.
-- `bot/backend/revision.py`: además, cada ticket que falla dispara una tarea de Claude Code en la nube
-  ("Arreglar tickets fallidos de Factura") que investiga, arregla con prueba y mezcla si pasan las pruebas
-  (salvo rutas delicadas, ver abajo).
+- `bot/backend/revision.py`: **segundo nivel**. Si el doctor agotó sus 3 sesiones y el ticket sigue sin factura, el
+  vigía (`worker.escalar_a_revision`) dispara la tarea de Claude Code en la nube ("Arreglar tickets fallidos de
+  Factura"), que investiga, arregla con prueba y mezcla si pasan las pruebas (salvo rutas delicadas, ver abajo).
+  Cómo salió la última llamada: `app_config` → `revision_estado`. Solo si a las 3 h sigue igual se avisa al operador.
+- `sembrar_comercios.sincronizar`: al arrancar lleva a la base lo que cambió en `comercios.yaml` (RFC, alias,
+  variables, dominio, plazo) también para comercios que ya existían.
 - `bot/backend/avisos.py`: notificaciones (Web Push y Android vía Firebase FCM, proyecto `factura-19038`).
 - Pruebas: `cd bot && python -m pytest pruebas -q` (≈100 pruebas). **Todo arreglo lleva su prueba.**
 
@@ -105,6 +108,16 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
 - Costo estimado de IA a precios de API: ~US$1 por ticket en promedio; casi todo es aprender portales nuevos
   (una vez por comercio). Leer un ticket cuesta ~US$0.06. Hoy corre con el plan de Claude del dueño.
 - 8 tickets facturados no tienen XML/PDF en la app (el portal los mandó solo por correo o falló la descarga).
+
+### Revisión del 30/dic/2026
+
+- 53 tickets: 47 facturados, 3 pedidos al comercio y en espera, 3 sin factura en línea. A la primera: 6 de 53.
+  32 necesitaron que alguien los regresara a la fila por fuera del bot.
+- Piezas que estaban rotas sin avisar y se arreglaron: `revision.pedir` (borrada el 18/dic en #113, el error quedaba en
+  un `except: pass`), catálogo que no llegaba a la base, agente que exigía ver un total que el portal no enseña, agente
+  sin capturas de pantalla con el plan, fallas de la receta tomadas por «el comercio aún no tiene tu ticket», envío de
+  correos que se caía después del primero.
+- **Regla nueva:** nada de `except: pass` en piezas automáticas; toda pieza deja su estado en `app_config`.
 
 ## Pendientes
 

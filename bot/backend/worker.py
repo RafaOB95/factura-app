@@ -78,10 +78,6 @@ def terminar(conn, t: dict, worker: str, estado: str, mensaje: str | None = None
                               urgente=False)
     elif estado == "leido" and mensaje and mensaje.startswith("No pudimos leer"):
         avisos.avisar_usuario(conn, t.get("user_id"), f"Revisa tu ticket: {nombre}", mensaje, t["id"])
-    try:
-        revision.pedir(conn, t, estado, mensaje)   # Claude revisa y arregla la falla (si está activado)
-    except Exception:
-        pass
     return estado
 
 
@@ -877,6 +873,11 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 # El agente (IA) ya tuvo su oportunidad y no pudo: entra el doctor en ese momento. No se espera
                 # un segundo fallo (un ticket en revisión no se reintenta solo, así que nunca llegaría).
                 es_ticket = res.datos.get("rechazo_portal") or "lento o caído" in (res.mensaje or "")
+                if res.datos.get("sin_ia") and res.fase != "emitir":
+                    # Se acabó el límite del plan de IA: ni el agente ni el doctor pueden ahora. No es falla del
+                    # portal: espera una hora y no gasta sus intentos ni sus sesiones del doctor.
+                    conn.execute("update tickets set intentos = greatest(intentos - 1, 0) where id = %s", (t["id"],))
+                    return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=3600)
                 if origen in ("agente", "reparacion") and res.fase != "emitir" and not es_ticket:
                     registrar_intento_ia(conn, t, res)
                     comercio = (c or {}).get("nombre") or t["datos"].get("comercio") or "comercio nuevo"
@@ -982,6 +983,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 if (r := reintento_por_falla_del_portal(conn, t, worker, res, captura)) is not None:
                     return r
                 falta_dato = "falta el dato" in res.mensaje
+                # Es la receta, no el ticket: el doctor entra ya (antes esperaba 1 h a que pasara el vigilante)
+                llamar_doctor(t, f"la receta de {(c or {}).get('nombre') or 'este comercio'} se atoró antes de emitir: {res.mensaje}")
                 return terminar(conn, t, worker, "rechazado" if falta_dato else "manual", res.mensaje, captura)
             if t["intentos"] >= MAX_INTENTOS:
                 # Ya no es lentitud pasajera: lo ve una persona en vez de reintentar para siempre
@@ -1026,6 +1029,8 @@ def reintento_por_ticket_reciente(conn, t, worker, res, captura):
     """«No encontrado» / «datos no válidos» en un ticket de hace menos de 48 h: casi siempre el comercio aún no lo
     sube a su sistema (American Eagle, Sanborns, dic/2026). Se reintenta solo a las 12 y 24 h, sin doctor ni
     mensaje técnico para el cliente."""
+    if NO_ES_DEL_PORTAL.search(res.mensaje or ""):
+        return None
     if not NO_EXISTE.search(res.mensaje or "") and "compruebe que los datos" not in (res.mensaje or "").lower():
         return None
     fecha = t.get("fecha_compra")
@@ -1046,6 +1051,11 @@ def reintento_por_ticket_reciente(conn, t, worker, res, captura):
 NO_EXISTE = re.compile(r"no (fue |se )?(encontr|localiz|exist)|no se encontr|no v[aá]lid|inv[aá]lid|incorrect|"
                        r"no coincid|no corresponde|debe tener \d+|d[ií]gitos|no es correct|verifi(ca|que) (el|los|su)",
                        re.I)
+
+
+# Mensajes NUESTROS (la receta no encontró un botón o le falta un dato), no del portal. «no encontré '#persona'» se
+# tomaba por «el comercio aún no tiene tu ticket» y la falla real esperaba 36 h (Starbucks, 30/dic/2026)
+NO_ES_DEL_PORTAL = re.compile(r"no encontré '|falta el dato|faltan los pasos|el portal no mostró:", re.I)
 
 
 def campos_de_receta(receta: dict | None) -> list[str]:
@@ -1374,7 +1384,7 @@ def ciclo(pausa: float, una_vez: bool = False) -> None:
 
 def al_arrancar() -> None:
     """Después de una actualización: comercios nuevos del catálogo y tickets que esperaban una corrección."""
-    from .sembrar_comercios import agregar_nuevos, unificar
+    from .sembrar_comercios import agregar_nuevos, sincronizar, unificar
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
         try:
             avisos.asegurar_llaves(conn)
@@ -1384,6 +1394,9 @@ def al_arrancar() -> None:
             n = agregar_nuevos(conn)
             if n:
                 print(f"[inicio] {n} comercio(s) nuevo(s) del catálogo", flush=True)
+            n = sincronizar(conn)
+            if n:
+                print(f"[inicio] {n} comercio(s) corregidos desde el catálogo", flush=True)
             for viejo, nuevo in unificar(conn):
                 print(f"[inicio] comercio {viejo} unificado en {nuevo}", flush=True)
         except Exception as e:
@@ -1452,6 +1465,30 @@ def revisar_atorados(conn, limite: int = 1) -> None:
         print(f"[doctor] barrido: {str(t['id'])[:8]} ({t['estado']})", flush=True)
 
 
+def escalar_a_revision(conn, limite: int = 1) -> int:
+    """Segundo nivel: el doctor agotó sus sesiones (o no está disponible) y el ticket sigue sin factura → entra Claude
+    desde la nube (backend/revision.py). Antes, aquí se le avisaba al operador «revísalo con Claude»."""
+    if not revision.configurada():
+        return 0
+    minimo = doctor.MAX_POR_TICKET if doctor.disponible() else 0
+    filas = conn.execute("""select t.id, t.estado, t.mensaje, t.datos->>'comercio' comercio,
+              (select left(d.resumen, 300) from doctor_sesiones d where d.ticket_id = t.id order by d.id desc limit 1) resumen
+            from tickets t
+            where t.estado in ('rechazado', 'manual', 'error', 'requiere_usuario')
+              and not (t.datos ?| array['sin_factura', 'solicitud_correo', 'bloqueo_antibot', 'en_celular', 'duplicado_de'])
+              and not coalesce(t.falta_codigo, false)
+              and t.actualizado between now() - interval '14 days' and now() - interval '20 minutes'
+              and coalesce(t.proximo_intento, t.actualizado) < now()
+              and (select count(*) from doctor_sesiones d where d.ticket_id = t.id) >= %s
+              and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id and d.estado = 'corriendo'
+                              and d.creado > now() - interval '45 minutes')
+              and coalesce((t.datos->>'revisiones')::int, 0) < %s
+              and coalesce((t.datos->>'revision_pedida')::timestamptz, 'epoch') < now() - interval '12 hours'
+              and coalesce((t.datos->>'revision_fallo')::timestamptz, 'epoch') < now() - interval '1 hour'
+            order by t.actualizado limit %s""", (minimo, revision.MAX_REVISIONES, limite)).fetchall()
+    return sum(revision.pedir(conn, t, t["resumen"] or t["mensaje"] or "sin detalle") for t in filas)
+
+
 def vigia(conn) -> None:
     """Revisión continua de lo que se puede quedar atorado SIN dueño (cada vuelta del latido, ~1 min):
     1) listo para facturar con perfil «facturar sin confirmar» → se autoriza solo (nunca espera un toque);
@@ -1465,6 +1502,10 @@ def vigia(conn) -> None:
                           and t.autorizado_en is null returning t.id""").fetchall()
     for f in n:
         print(f"[vigía] {str(f['id'])[:8]}: listo + facturar sin confirmar → se autoriza solo", flush=True)
+    try:
+        escalar_a_revision(conn)
+    except Exception as e:
+        print(f"[revision] {type(e).__name__}: {str(e)[:200]}", flush=True)
     ops = operadores(conn)
     unificar_al_dia(conn, ops)
     if not ops:
@@ -1515,11 +1556,13 @@ def vigia(conn) -> None:
               (t.datos ? 'en_celular') celular,
               (select count(*) from doctor_sesiones d where d.ticket_id = t.id) sesiones,
               (select bool_or(d.estado = 'corriendo') from doctor_sesiones d where d.ticket_id = t.id) corriendo,
-              t.datos->>'aviso_operador' aviso
+              t.datos->>'aviso_operador' aviso,
+              coalesce((t.datos->>'revision_pedida')::timestamptz, 'epoch') > now() - make_interval(hours => %s) en_revision,
+              t.datos ?| array['revision_pedida', 'revision_fallo'] revisado
             from tickets t
             where t.estado in ('rechazado', 'manual', 'error', 'requiere_usuario')
               and not (t.datos ? 'sin_factura') and not (t.datos ? 'solicitud_correo')
-              and t.actualizado > now() - interval '14 days'""").fetchall()
+              and t.actualizado > now() - interval '14 days'""", (revision.ESPERA_HORAS,)).fetchall()
     for t in filas:
         nombre = t["comercio"] or "Un ticket"
         espera_persona = t["falta_codigo"] or t["celular"]
@@ -1533,6 +1576,8 @@ def vigia(conn) -> None:
             titulo, cuerpo = (f"{nombre}: sigue esperando", "Ábrelo en la app: el portal necesita a una persona "
                               "(verificación o portal que bloquea bots).")
         elif t["sesiones"] >= doctor.MAX_POR_TICKET and not t["corriendo"] and not t["aviso"]:
+            if t["en_revision"] or (revision.configurada() and not t["revisado"]):
+                continue   # Claude lo está viendo desde la nube (o le toca en unos minutos): aún no es del operador
             titulo, cuerpo = (f"{nombre}: sin solución automática",
                               f"El doctor lo revisó {t['sesiones']} veces y no pudo. Qué pasó: "
                               f"{(t['mensaje'] or 'sin detalle')[:150]}. {VELO_CON_CLAUDE}")

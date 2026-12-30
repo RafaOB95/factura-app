@@ -309,7 +309,7 @@ def enviar_pendientes(conn, almacen, log=print, limite: int = 5) -> int:
             s.send_message(m)
             conn.execute("""update tickets set datos = datos || jsonb_build_object('factura_enviada', now()::text)
                             where id = %s""", (f["tid"],))
-            log(f"[correo] factura {f['uuid_sat'][:8]} enviada al cliente")
+            log(f"[correo] factura {str(f['uuid_sat'])[:8]} enviada al cliente")
             enviados += 1
     return enviados
 

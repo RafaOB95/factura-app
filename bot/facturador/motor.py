@@ -1323,6 +1323,19 @@ def _url_abs(page: Page, href: str) -> str:
 # --------------------------------------------------------------------------- receta completa
 
 
+def variables_del_ticket(variables: dict | None, ticket: dict) -> dict:
+    """Variables del comercio para ESTE ticket: `por_nombre` cambia algunas según el nombre impreso (Alsea usa un solo
+    portal con una página por marca: Starbucks, Vips, Domino's…)."""
+    v = dict(variables or {})
+    por_nombre = v.pop("por_nombre", None) or {}
+    nombre = f" {_norm(ticket.get('comercio'))} "
+    for clave, extra in por_nombre.items():
+        if f" {_norm(clave)}" in nombre:
+            v.update(extra)
+            break
+    return v
+
+
 def cargar_receta(ruta: Path) -> dict:
     return yaml.safe_load(Path(ruta).read_text(encoding="utf-8"))
 
@@ -1349,7 +1362,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
     # Starbucks/Alsea (29/dic/2026): el portal pide Nombres y Apellidos por separado y el perfil solo trae «nombre».
     # Si faltan, se parten (los dos últimos renglones son apellidos: «RAFAEL ORIHUELA GARCIA»).
     perfil = separar_nombre(perfil)
-    ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **(variables or {}),
+    ctx = {"ticket": ticket, "perfil": perfil, **receta.get("variables", {}), **variables_del_ticket(variables, ticket),
            "_pedir_captcha": pedir_captcha, "hoy": datetime.now().strftime("%Y-%m-%d"),
            "_timeout_carga": min(receta.get("timeout_carga", 60) * paciencia, 180),
            "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil,
