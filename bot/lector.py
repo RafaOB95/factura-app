@@ -213,8 +213,18 @@ def _primero(patrones, texto, grupo=1):
 def campos_oxxo(t, r):
     return {
         "folio": _primero([r"F[O0][L1I]\W{0,2}[VU][T7I][A4E]\W{0,3}(\d{5,})", r"F[O0][L1I]\w{0,5}\W{0,3}(\d{6,})"], t),
-        "id_venta": _primero([r"(?:ID|1D|10|I0)\s*[=:]\s*([0-9]{2}[A-Z0-9]{6,12})"], t),
+        "id_venta": _primero([r"(?:ID|1D|10|I0)\s*[=:]\s*([0-9]{2}[A-Z0-9]{6,12})"], t) or _id_venta_con_ruido(t),
     }
+
+
+def _id_venta_con_ruido(t):
+    # 30/dic: el OCR leyó «ID=10MEX50.JCT1» (punto espurio dentro del ID) y no salía id_venta.
+    # Se quitan signos sueltos dentro del ID y se exige la forma real: 2 dígitos, 3 letras, 2 dígitos, 3 letras, 1 dígito.
+    m = re.search(r"(?:ID|1D|I0)\s*[=:]\s*([0-9A-Z][0-9A-Z .,'`-]{8,16})", t)
+    if not m:
+        return None
+    limpio = re.sub(r"[^0-9A-Z]", "", m.group(1))[:11]
+    return limpio if re.fullmatch(r"\d{2}[A-Z]{3}\d{2}[A-Z]{3}\d", limpio) else None
 
 
 def campos_alsea(t, r):
