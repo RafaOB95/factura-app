@@ -1114,6 +1114,22 @@ def reintento_por_falla_del_portal(conn, t, worker, res, captura):
 ESPERAS_RECIENTE = [12 * 3600, 24 * 3600]   # muchos comercios suben sus tickets 24–48 h después de la compra
 
 
+ESPERA_URGENTE, MAX_URGENTES = 4 * 3600, 8       # se vence hoy o mañana: esperar 24 h sería el último intento
+
+
+def vence_ya(t: dict) -> bool:
+    v = t.get("vence")
+    v = v if isinstance(v, dt.date) or not v else dt.date.fromisoformat(str(v)[:10])
+    return bool(v) and 0 <= (v - dt.date.today()).days <= 1
+
+
+def adelantar_urgentes(conn) -> int:
+    return conn.execute("""update tickets set proximo_intento = now() + interval '4 hours'
+                           where estado = 'error' and datos ? 'reintentos_recientes'
+                             and proximo_intento > now() + interval '4 hours'
+                             and vence - (now() at time zone 'America/Mexico_City')::date between 0 and 1""").rowcount
+
+
 def reintento_por_ticket_reciente(conn, t, worker, res, captura):
     """«No encontrado» / «datos no válidos» en un ticket de hace menos de 48 h: casi siempre el comercio aún no lo
     sube a su sistema (American Eagle, Sanborns, dic/2026). Se reintenta solo a las 12 y 24 h, sin doctor ni
@@ -1123,17 +1139,20 @@ def reintento_por_ticket_reciente(conn, t, worker, res, captura):
     if not NO_EXISTE.search(res.mensaje or "") and "compruebe que los datos" not in (res.mensaje or "").lower():
         return None
     fecha = t.get("fecha_compra")
-    if not fecha or (dt.date.today() - (fecha if isinstance(fecha, dt.date) else dt.date.fromisoformat(str(fecha)[:10]))).days > 2:
-        return None
     n = int((t["datos"] or {}).get("reintentos_recientes") or 0)
-    if n >= len(ESPERAS_RECIENTE):
+    urgente = vence_ya(t)
+    limite = 5 if urgente and n else 2
+    if not fecha or (dt.date.today() - (fecha if isinstance(fecha, dt.date) else dt.date.fromisoformat(str(fecha)[:10]))).days > limite:
         return None
+    if n >= (MAX_URGENTES if urgente else len(ESPERAS_RECIENTE)):
+        return None
+    espera = ESPERA_URGENTE if urgente else ESPERAS_RECIENTE[n]
     conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_recientes', %s::int) where id = %s",
                  (n + 1, t["id"]))
     comercio = (t["datos"] or {}).get("comercio") or "El comercio"
     return terminar(conn, t, worker, "error",
                     f"{comercio} todavía no tiene tu ticket en su sistema (suele tardar un día); lo volvemos a "
-                    "intentar solos.", captura, reintentar_en=ESPERAS_RECIENTE[n])
+                    "intentar solos.", captura, reintentar_en=espera)
 
 
 # El portal no encuentra el ticket o dice que un dato no es válido: casi siempre es una mala lectura de la foto
@@ -1667,6 +1686,10 @@ def al_arrancar() -> None:
                 print(f"[inicio] comercio {viejo} unificado en {nuevo}", flush=True)
         except Exception as e:
             print(f"[inicio] catálogo: {e}", flush=True)
+        try:
+            adelantar_urgentes(conn)
+        except Exception as e:
+            print(f"[inicio] tickets por vencer: {e}", flush=True)
         try:
             rescatar_en_celular(conn)
         except Exception as e:
