@@ -99,3 +99,10 @@ def test_elegir_por_total_facturable():
     f = {"receptor": "PEGJ800101AB1", "xml": True, "total": 468.0}
     cands = [{"id": 1, "total": 484.0, "total_facturable": "468.00"}, {"id": 2, "total": 99.0}]
     assert elegir_ticket(f, cands, "PEGJ800101AB1")["id"] == 1
+
+
+def test_descarta_otro_emisor():
+    from backend.correo import elegir_ticket
+    f = {"receptor": "PEGJ800101AB1", "xml": True, "total": 60.0, "emisor": "PAC8907264G0"}
+    cands = [{"id": 1, "total": 60.0, "rfc_emisor": "ECO910617F76"}, {"id": 2, "total": 60.0, "rfc_emisor": None}]
+    assert elegir_ticket(f, cands, "PEGJ800101AB1")["id"] == 2

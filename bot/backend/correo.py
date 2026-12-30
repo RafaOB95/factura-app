@@ -125,8 +125,10 @@ def elegir_ticket(f: dict, candidatos: list[dict], rfc_perfil: str) -> dict | No
         return any(v is not None and abs(float(v) - f["total"]) <= 0.5 for v in (t.get("total"), t.get("total_facturable")))
     mismos = [t for t in candidatos if cuadra(t)]
     if f.get("emisor") and len(mismos) > 1:
-        mismos = [t for t in mismos
-                  if (t.get("rfc_emisor") or "").upper().replace("-", "") == f["emisor"]] or mismos
+        rfc = lambda t: (t.get("rfc_emisor") or "").upper().replace("-", "")
+        iguales = [t for t in mismos if rfc(t) == f["emisor"]]
+        # sin uno que coincida, se descartan los que tienen OTRO emisor conocido (Corsa vs. PINFRA, ambos de $60)
+        mismos = iguales or [t for t in mismos if not rfc(t)] or mismos
     return mismos[0] if len(mismos) == 1 else None
 
 
