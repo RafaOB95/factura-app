@@ -51,7 +51,7 @@ def test_mismo_subdominio_compartido_y_alias_comun_se_junta():
     a = {"clave": "alsea_interfactura_com", "nombre": "Starbucks", "alias": ["alsea.interfactura.com", "starbucks"],
          "receta": None, "dominio": "alsea.interfactura.com", "rfcs": [], "activo": True}
     b = {"clave": "alsea", "nombre": "alsea", "alias": ["starbucks", "domino"], "receta": "interfactura",
-         "dominio": "alsea.interfactura.com", "rfcs": ["CSI020226MN4"], "activo": True}
+         "dominio": "alsea.interfactura.com", "rfcs": ["CSI020226MV4"], "activo": True}
     assert duplicados([a, b]) == [("alsea_interfactura_com", "alsea")]
 
 

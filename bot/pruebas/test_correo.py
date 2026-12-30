@@ -106,3 +106,33 @@ def test_descarta_otro_emisor():
     f = {"receptor": "PEGJ800101AB1", "xml": True, "total": 60.0, "emisor": "PAC8907264G0"}
     cands = [{"id": 1, "total": 60.0, "rfc_emisor": "ECO910617F76"}, {"id": 2, "total": 60.0, "rfc_emisor": None}]
     assert elegir_ticket(f, cands, "PEGJ800101AB1")["id"] == 2
+
+
+def test_envia_todas_las_facturas_pendientes(monkeypatch):
+    """30/dic/2026: uuid_sat llega de la base como uuid.UUID y `[:8]` tronaba después del primer envío: solo salía una
+    factura por vuelta y quedaba un error que nadie veía."""
+    import uuid
+    from backend import correo
+    enviados, marcados = [], []
+
+    class SMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def login(self, *a): pass
+        def send_message(self, m): enviados.append(m["To"])
+
+    class Conn:
+        def execute(self, q, a=None):
+            if "envio_desde" in q:
+                return type("R", (), {"fetchone": lambda s: {"valor": "2026-12-21"}})()
+            if q.strip().startswith("select f.*"):
+                fila = lambda i: {"tid": i, "datos": {"comercio": "X"}, "destino": "papa@ejemplo.mx", "uuid_sat": uuid.uuid4(),
+                                  "total": 10, "pdf_path": None, "xml_path": None}
+                return type("R", (), {"fetchall": lambda s: [fila(1), fila(2)]})()
+            marcados.append(a[0])
+    monkeypatch.setenv("CORREO_USUARIO", "buzon@gmail.com")
+    monkeypatch.setenv("CORREO_CLAVE", "x")
+    monkeypatch.setattr(correo.smtplib, "SMTP_SSL", SMTP)
+    assert correo.enviar_pendientes(Conn(), None, log=lambda m: None) == 2
+    assert len(enviados) == 2 and marcados == [1, 2]

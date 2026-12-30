@@ -37,13 +37,26 @@ walmart:
   modo: auto
 
 alsea:
-  rfc: [CSI020226MN4]   # Café Sirena (Starbucks), ticket real 29/dic/2026
+  rfc: [CSI020226MV4]   # Café Sirena (Starbucks), del XML de una factura real (30/dic/2026)
   dominio: alsea.interfactura.com
   alias: [starbucks, domino, burger king, chili's, chilis, p.f. chang, cheesecake factory,
           italianni, vips, it's just wings, chipotle]
   receta: interfactura
   modo: auto
-  variables: {marca: Starbucks}   # el portal acepta todas las marcas de Alsea
+  variables:
+    marca: Dominos
+    # cada marca tiene su página (?opc=…); se elige por el nombre del ticket. Starbucks entraba a la de Domino's (30/dic/2026)
+    por_nombre:
+      starbucks: {marca: Starbucks}
+      burger king: {marca: BurgerKing}
+      chili: {marca: Chilis}
+      chang: {marca: PFC}
+      cheesecake: {marca: CCF}
+      italianni: {marca: Italiannis}
+      vips: {marca: Vips}
+      just wings: {marca: IJW}
+      sazone: {marca: SAZONE}
+      chipotle: {marca: CHIPOTLE}
 
 toks:
   rfc: [RTO840921RE4]

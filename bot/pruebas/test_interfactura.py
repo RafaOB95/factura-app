@@ -10,7 +10,7 @@ AQUI = Path(__file__).resolve().parent.parent / "facturador"
 
 def test_starbucks_rutea_a_interfactura_por_rfc_y_por_nombre():
     c = ruteo.cargar_comercios()
-    assert ruteo.elegir({"rfc_emisor": "CSI020226MN4"}, c)[1]["receta"] == "interfactura"
+    assert ruteo.elegir({"rfc_emisor": "CSI020226MV4"}, c)[1]["receta"] == "interfactura"
     assert ruteo.elegir({"comercio": "Starbucks"}, c)[1]["receta"] == "interfactura"
 
 

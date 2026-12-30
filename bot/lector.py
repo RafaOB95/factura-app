@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 # ------------------------------------------------------------------ catálogo
 # RFC confirmados en tickets reales y palabras que identifican al comercio.
 CATALOGO = {
-    "alsea":           {"rfcs": ["OPP010927SA5"], "alias": ["DOMINO", "STARBUCKS", "BURGER KING", "VIPS", "CHILI", "ALSEA", "ITALIANNI", "P.F. CHANG"]},
+    "alsea":           {"rfcs": ["OPP010927SA5", "CSI020226MV4"], "alias": ["DOMINO", "STARBUCKS", "BURGER KING", "VIPS", "CHILI", "ALSEA", "ITALIANNI", "P.F. CHANG"]},
     "centro_santa_fe": {"rfcs": ["ACC920109K98"], "alias": ["CENTRO SANTA FE", "CENTRO COMERCIAL SANTA FE"]},
     "chedraui":        {"rfcs": ["TCH850701RM1"], "alias": ["CHEDRAUI"]},
     "cinemex":         {"rfcs": ["OCI970818KX9"], "alias": ["CINEMEX"]},

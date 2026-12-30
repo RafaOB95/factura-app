@@ -204,6 +204,8 @@ el cliente lo escribe o lo elige en la app. Solo si tampoco se puede preguntar, 
 - Si el portal dice que el ticket no existe, ya se facturó o venció, termina con rechazado y el mensaje del portal.
 - Los mensajes de 'terminar' y 'resumen' los lee el cliente final: escríbelos en español sencillo, en una frase, \
 como si fueras el servicio de facturación. Nunca menciones IA, modelos, agentes, Claude ni Anthropic.
+- Si un clic o un campo no responde, o la página no cambia después de un clic, usa ver_pantalla antes de rendirte \
+(puede haber un aviso encima, una lista por elegir o un botón distinto).
 - Sé breve: una herramienta por turno, sin explicaciones largas."""
 
 
@@ -269,6 +271,7 @@ class Agente:
         self.pasos_emitir: list[dict] = []  # clic de emitir + descargas
         self.extraer: dict[str, str] = {}
         self.nombre_comercio: str | None = None
+        self.sin_total = False      # el portal no enseña ningún importe (ver no_muestra_importes)
         self.ctx = {"ticket": self.ticket, "perfil": perfil, "_pedir_captcha": pedir_captcha,
                     "hoy": time.strftime("%Y-%m-%d")}
 
@@ -445,9 +448,11 @@ class Agente:
         pasos = list(self.pasos)
         if url_inicial and not (pasos and "ir" in pasos[0]):
             pasos.insert(0, {"ir": url_inicial})
-        if not any("verificar_total" in x for x in pasos):
+        if self.sin_total:   # exigir un total que el portal nunca enseña haría fallar la receta siempre
+            pasos = [x for x in pasos if "verificar_total" not in x]
+        elif not any("verificar_total" in x for x in pasos):
             pasos.append({"verificar_total": True})   # candado antes de emitir al repetir la receta
-        return {"nombre": f"aprendida_{_dominio(url_inicial) or 'portal'}", "estado": estado,
+        return {**({"total_no_se_muestra": True} if self.sin_total else {}), "nombre": f"aprendida_{_dominio(url_inicial) or 'portal'}", "estado": estado,
                 "origen": "agente", "portal": url_inicial, "extraer": dict(self.extraer),
                 "pasos": pasos, "emitir": list(self.pasos_emitir)}
 
@@ -512,6 +517,29 @@ def total_cuadra(page, ticket: dict) -> bool:
     return any(f in texto for f in formas)
 
 
+# $12, 1,047.69 o 1047,69; no cuenta «regla 2.7.1.21» ni fechas
+IMPORTE = re.compile(r"\$\s*\d|(?<![\d.,])\d{1,3}(?:,?\d{3})*[.,]\d{2}(?![\d]|[.,]\d)")
+# Datos del ticket que no bastan para saber CUÁL ticket es
+NO_IDENTIFICAN = {"total", "total_facturable", "monto_a_facturar", "fecha", "hora", "comercio", "sucursal", "tienda",
+                  "sucursal_codigo", "caja", "reg", "forma_pago_sat", "portal", "rfc_emisor"}
+
+
+def no_muestra_importes(page, ag: "Agente") -> bool:
+    """El portal ya aceptó el ticket por su número pero no enseña NINGÚN importe (McDonald's, Starbucks, Domino's,
+    Ferrioni): no hay total que comparar. Es la misma excepción que las recetas declaran con total_no_se_muestra.
+    Si aparece cualquier importe y no es el del ticket, NO aplica: no se emite."""
+    if not ag.ctx.get("_rfc_capturado"):
+        return False
+    campos = set(re.findall(r"\{\s*ticket\.([A-Za-z_]\w*)", json.dumps(ag.pasos, ensure_ascii=False)))
+    if not campos - NO_IDENTIFICAN:
+        return False
+    return not IMPORTE.search(motor.texto_pagina(page))
+
+
+SIN_IA = re.compile(r"usage limit|hit your .{0,20}limit|limit reached|rate.?limit|overloaded|credit balance|"
+                    r"oauth token has expired|invalid api key", re.I)
+
+
 def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
                         receta_previa: dict | None = None, headless: bool = True,
                         pedir_captcha=None, log=print,
@@ -562,8 +590,12 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                 if estado == "simulado":
                     url_rec = url or (ag.pasos[0].get("ir") if ag.pasos else None)
                     res.estado, res.mensaje = "simulado", "el portal reconoce el ticket: listo para facturar"
+                    cuadra = total_cuadra(page, ticket)
+                    if not cuadra and no_muestra_importes(page, ag):
+                        ag.sin_total = ag.ctx["_total_no_se_muestra"] = True
+                        log("[agente] el portal no muestra importes; el ticket ya fue localizado por su número")
                     # Emisión automática en la MISMA sesión (sin repetir CAPTCHA), solo si el total cuadra
-                    if autorizar and total_cuadra(page, ticket) and autorizar():
+                    if autorizar and (cuadra or ag.sin_total) and autorizar():
                         motor.verificar_antes_de_emitir(page, ag.ctx, res)
                         res.fase = "emitir"
                         ag._paso(page, ag.pasos_emitir[0], res, "emitir")
@@ -588,15 +620,40 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                 res.estado, res.mensaje = "incompleta", "no hay pasos aprendidos para emitir"
                 return res, None, None
             ag.ctx["ticket"] = ag.ticket
-            for paso in receta_previa["pasos"]:
-                motor.ejecutar_paso(page, paso, ag.ctx, res, salida)
-            ag.pasos = list(receta_previa["pasos"])
+            boton = list(receta_previa.get("emitir", [])[:1])
+            try:
+                for paso in receta_previa["pasos"]:
+                    if "verificar_total" in paso:   # se revisa abajo, junto con los portales que no enseñan importes
+                        continue
+                    motor.ejecutar_paso(page, paso, ag.ctx, res, salida)
+                    ag.pasos.append(paso)
+            except motor.PortalRechazo:
+                raise
+            except (PortalError, RecetaIncompleta, PWError) as e:
+                if isinstance(e, PWTimeout) and "ir" in paso:
+                    raise          # el portal ni siquiera abrió: está lento, se reintenta más tarde
+                # Todavía no se emite nada: en vez de rendirse, el agente sigue EN VIVO desde donde se quedó
+                detalle = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
+                res.bitacora.append(f"repitiendo lo aprendido falló {json.dumps(paso, ensure_ascii=False)[:150]}: {detalle}")
+                log(f"[agente] lo aprendido falló ({detalle}); sigue en vivo")
+                ag.pista = ((pista + "\n") if pista else "") + (
+                    f"Ya repetimos los pasos aprendidos y falló {json.dumps(paso, ensure_ascii=False)[:200]} con: {detalle}. "
+                    "La página está abierta donde se quedó: continúa desde ahí (o vuelve a empezar si hace falta).")
+                estado, msg = ag.correr(page, fase="preparar", url_inicial=url, res=res)
+                if estado != "simulado":
+                    res.estado = {"rechazado": "rechazado", "requiere_usuario": "requiere_usuario"}.get(estado, "incompleta")
+                    res.mensaje = mensaje_para_cliente(msg, res.estado)
+                    return res, None, None
+                boton = ag.pasos_emitir[:1]
+                ag.pasos_emitir = []
             if not total_cuadra(page, ag.ticket):
-                res.estado, res.mensaje = "rechazado", "el portal no muestra el total del ticket: revisa los datos"
-                return res, None, None
+                if not no_muestra_importes(page, ag):
+                    res.estado, res.mensaje = "rechazado", "el portal no muestra el total del ticket: revisa los datos"
+                    return res, None, None
+                ag.sin_total = ag.ctx["_total_no_se_muestra"] = True
             motor.verificar_antes_de_emitir(page, ag.ctx, res)
             res.fase = "emitir"
-            for paso in receta_previa.get("emitir", [])[:1]:
+            for paso in boton:
                 ag._paso(page, paso, res, "emitir")
             time.sleep(3)
             estado, msg = ag.correr(page, fase="emitir", url_inicial=url, res=res)
@@ -618,9 +675,17 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             res.mensaje = str(e) if isinstance(e, PortalLento) else \
                 "el portal del comercio está muy lento o caído; lo reintentamos solos"
             return res, None, nombre
+        except motor.PortalRechazo as e:
+            res.estado, res.mensaje = "rechazado", str(e)
+            res.datos["rechazo_portal"] = True
+            return res, None, nombre
         except Exception as e:
             log(f"[agente] error: {type(e).__name__}: {str(e)[:300]}")
             res.estado, res.mensaje = "error", "no pudimos completar la factura en el portal del comercio"
+            # La causa real queda en el diagnóstico: antes solo salía en la consola del servidor y el doctor
+            # tenía que adivinar (McDonald's, Remolkito y Starbucks, dic/2026)
+            res.bitacora.append(f"FALLÓ {type(e).__name__}: {str(e)[:300]}")
+            res.datos["sin_ia"] = bool(SIN_IA.search(str(e)))
             return res, None, nombre
         finally:
             if res.estado not in ("simulado", "emitido"):
@@ -628,7 +693,8 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                 try:
                     res.datos["texto_pagina"] = motor.texto_pagina(page)[:3000]
                     res.datos["url_final"] = page.url
-                    res.datos["ultimo_paso"] = (ag.pasos[-1] if ag.pasos else None)
+                    if ag.pasos and not receta_previa:   # al repetir, el motor ya dejó el paso que falló
+                        res.datos["ultimo_paso"] = ag.pasos[-1]
                     res.datos.setdefault("pasos_agente", ag.pasos[-15:])
                 except Exception:
                     pass
