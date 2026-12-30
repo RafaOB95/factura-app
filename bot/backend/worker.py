@@ -771,6 +771,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         # En los portales va la dirección de recepción de la app: la factura llega al buzón, se guarda y se le
         # reenvía al cliente a su correo real (backend/correo.py)
         p["correo"] = correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")
+        if (t["datos"] or {}).get("generada"):
+            # El portal ya confirmó la factura en un intento anterior: solo se baja, nunca se vuelve a emitir
+            return bajar_generada(conn, almacen, t, worker, perfil, p, c, recetas, headless)
         if c and c.get("modo") == "celular":
             # Portal con firewall anti-bots comprobado: se factura desde el celular del cliente
             return pasar_a_celular(conn, t, worker, c, p)
@@ -1001,6 +1004,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             # esa certeza y un ticket autorizado se trata con cuidado
             if res.fase == "emitir" or (emitiendo and not auto and origen != "receta"):
                 llamar_doctor(t, f"falló después de emitir en {(c or {}).get('nombre')}: {res.mensaje}")
+                if factura_ya_generada(res.mensaje):
+                    marcar_generada(conn, t["id"], res.mensaje)
+                    return terminar(conn, t, worker, "manual", res.mensaje, captura)
                 return terminar(conn, t, worker, "manual",
                                 f"falló durante la emisión ({res.estado}): {res.mensaje}. "
                                 "Revisar en el portal si la factura se generó.", captura)
@@ -1031,10 +1037,11 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
                                  ((c or {}).get("clave"), t["id"], "ya facturado en el portal pero sin XML/PDF en la app: "
                                   + (res.mensaje or "")))
+                    marcar_generada(conn, t["id"], MENSAJE_RECUPERANDO)
+                    if sabe_bajar_generada(receta_completa(c, recetas)):   # siguiente vuelta: solo la baja (bajar_generada)
+                        return terminar(conn, t, worker, "en_cola", MENSAJE_RECUPERANDO, captura)
                     llamar_doctor(t, f"ya facturado en {(c or {}).get('nombre')} pero no se pudo bajar el XML/PDF")
-                    return terminar(conn, t, worker, "manual",
-                                    "el portal dice que este ticket ya está facturado; estamos recuperando tu XML y PDF",
-                                    captura)
+                    return terminar(conn, t, worker, "manual", MENSAJE_RECUPERANDO, captura)
                 if (r := reintento_por_falla_del_portal(conn, t, worker, res, captura)) is not None:
                     return r
                 nuevos = releer_si_no_existe(conn, almacen, t, receta, res, worker)
@@ -1339,6 +1346,80 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
     return terminar(conn, t, worker, "facturado", f"factura {c.serie or ''}{c.folio or ''} UUID {c.uuid}")
 
 
+GENERADA = re.compile(r"\b(?:se|fue|qued[oó]|est[aá])\s+(?:gener|emiti|timbr)\w+", re.I)
+NO_GENERADA = re.compile(r"\bno\s+(?:se|fue|qued\w+|est\w+)\s+(?:gener|emiti|timbr)"
+                         r"|\bsi\b[^.,;:]{0,40}\b(?:se|fue|qued\w+|est\w+)\s+(?:gener|emiti|timbr)", re.I)
+
+
+MENSAJE_RECUPERANDO = "el portal dice que este ticket ya está facturado; estamos recuperando tu XML y PDF"
+
+
+def factura_ya_generada(mensaje: str | None) -> bool:
+    """El portal confirmó que la factura existe, aunque no se pudieron bajar los archivos («Tu factura ya se generó…»)."""
+    return bool(GENERADA.search(mensaje or "")) and not NO_GENERADA.search(mensaje or "")
+
+
+def marcar_generada(conn, ticket_id, mensaje: str) -> None:
+    conn.execute("update tickets set datos = datos || jsonb_build_object('generada', %s::jsonb) where id = %s",
+                 (json.dumps({"mensaje": mensaje, "cuando": time.strftime("%Y-%m-%d %H:%M")}, ensure_ascii=False), ticket_id))
+
+
+def marcar_generadas_anteriores(conn) -> int:
+    """Tickets de antes de este candado: el portal ya había confirmado su factura y podían volver a la fila para emitir."""
+    n = 0
+    for t in conn.execute("""select id, mensaje from tickets t where estado = 'manual' and not (datos ? 'generada')
+                               and (mensaje like 'falló durante la emisión%%' or mensaje = %s)
+                               and not exists (select 1 from facturas f where f.ticket_id = t.id)""",
+                          (MENSAJE_RECUPERANDO,)).fetchall():
+        m = re.sub(r"^falló durante la emisión \(\w+\): |\.?\s*Revisar en el portal si la factura se generó\.$", "", t["mensaje"])
+        if m == MENSAJE_RECUPERANDO or factura_ya_generada(m):
+            marcar_generada(conn, t["id"], m)
+            conn.execute("update tickets set mensaje = %s where id = %s", (m, t["id"]))
+            n += 1
+    return n
+
+
+def receta_completa(c: dict | None, recetas: Path = RECETAS) -> dict:
+    if (c or {}).get("receta_json"):
+        return c["receta_json"]
+    if (c or {}).get("receta") and (recetas / f"{c['receta']}.yaml").exists():
+        return motor.cargar_receta(recetas / f"{c['receta']}.yaml")
+    return {}
+
+
+def sabe_bajar_generada(receta: dict) -> bool:
+    return bool(receta.get("recuperar")) or any("si_ya_facturado" in p for p in receta.get("pasos") or [])
+
+
+def bajar_generada(conn, almacen, t: dict, worker: str, perfil: dict, p: dict, c: dict | None, recetas: Path,
+                   headless: bool = True) -> str:
+    """La factura ya existe en el portal: se intenta bajar con lo que sepa la receta (`recuperar` o `si_ya_facturado`).
+    Aquí nunca se emite: un segundo clic en «Generar» podría dejar al cliente con dos facturas del mismo ticket
+    (El Bajío, 30/dic/2026: se generó, no se bajaron los archivos y el ticket iba a volver a la fila completo)."""
+    receta = receta_completa(c, recetas)
+    aviso = t["datos"]["generada"].get("mensaje") or "Tu factura ya se generó en el portal; falta bajar el PDF y el XML."
+    res = None
+    with tempfile.TemporaryDirectory() as tmp:
+        if receta.get("recuperar"):
+            res = motor.recuperar(receta, dict(t["datos"]), p, salida=Path(tmp), headless=headless,
+                                  variables=(c or {}).get("variables"))
+            if res.estado == "recuperado":
+                if not res.archivos:   # se pidió que la reenvíen: llega al buzón y se guarda sola
+                    return terminar(conn, t, worker, "manual", aviso)
+                res.estado = "emitido"
+        elif sabe_bajar_generada(receta):
+            res = motor.facturar(receta, dict(t["datos"]), p, emitir=False, salida=Path(tmp), headless=headless,
+                                 variables=(c or {}).get("variables"), permitir_borrador=True)
+        if res and res.estado == "emitido" and res.archivos:
+            return guardar_factura(conn, almacen, t, worker, perfil, c, res)
+        if res:
+            diagnosticar(conn, t, c, res, "recuperar", receta)
+            llamar_doctor(t, f"la factura ya está generada en {(c or {}).get('nombre')} y la receta no la pudo bajar "
+                             f"({res.estado}: {res.mensaje}). No la vuelvas a emitir: arregla la descarga.")
+    print(f"[{worker}] {str(t['id'])[:8]}: ya está generada en el portal; no se vuelve a emitir", flush=True)
+    return terminar(conn, t, worker, "manual", aviso)
+
+
 def registrar_adjuntos(conn, almacen, t: dict, worker: str) -> str:
     """Factura que el usuario subió desde la app (PDF y/o XML): misma validación que si la bajara el bot."""
     perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
@@ -1563,6 +1644,10 @@ def al_arrancar() -> None:
                 print(f"[inicio] comercio {viejo} unificado en {nuevo}", flush=True)
         except Exception as e:
             print(f"[inicio] catálogo: {e}", flush=True)
+        try:
+            marcar_generadas_anteriores(conn)
+        except Exception as e:
+            print(f"[inicio] facturas ya generadas: {e}", flush=True)
         atender_pedidos_doctor(conn)
         token = os.environ.get("GITHUB_TOKEN")
         # Se reintenta una vez POR ARREGLO (un ticket puede necesitar varios: emitir, luego recuperar la descarga)
