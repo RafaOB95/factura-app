@@ -501,6 +501,35 @@ def _norm(s) -> str:
     return re.sub(r"[^A-Z0-9]+", " ", s).strip()
 
 
+def _num(v) -> float | None:
+    try:
+        return float(str(v).replace(",", "").replace("$", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def totales_aceptables(ticket: dict) -> list[float]:
+    """Importes que el portal puede mostrar como «total» de este ticket. El total pagado y, si el ticket trae
+    propina y total = subtotal + propina (cuadra al centavo), el subtotal: la propina no se factura.
+    El Bajío (30/dic/2026): el portal muestra TOTAL $855.00 (subtotal, IVA incluido) y el ticket pagó 940.50."""
+    t = _num((ticket or {}).get("total"))
+    if t is None:
+        return []
+    out = [t]
+    s, p = _num((ticket or {}).get("subtotal")), _num((ticket or {}).get("propina"))
+    if s and p and 0 < s < t and abs(s + p - t) < 0.015:
+        out.append(s)
+    return out
+
+
+def formas_importe(v: float) -> set[str]:
+    f = {f"{v:.2f}", f"{v:,.2f}", f"{v:.2f}".replace(".", ","),
+         f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
+    if float(v).is_integer():
+        f.add(str(int(v)))
+    return f
+
+
 def revisar_confirmacion(texto: str, perfil: dict, ticket: dict) -> tuple[list[str], list[str]]:
     """
     Compara lo que muestra el portal justo antes de emitir con el perfil del cliente y el ticket.
@@ -518,11 +547,7 @@ def revisar_confirmacion(texto: str, perfil: dict, ticket: dict) -> tuple[list[s
         faltan.append("RFC")
     total = ticket.get("total")
     if total not in (None, ""):
-        v = float(total)
-        formas = {f"{v:.2f}", f"{v:,.2f}", f"{v:.2f}".replace(".", ","),
-                  f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
-        if v.is_integer():
-            formas.add(str(int(v)))
+        formas = set().union(*(formas_importe(v) for v in totales_aceptables(ticket)))
         if not any(f in t for f in formas):
             faltan.append("total")
     cp = perfil.get("cp")
@@ -915,10 +940,7 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
     elif accion == "verificar_total":
         # El portal debe mostrar el total del ticket en alguna de sus formas (1047.69 / 1,047.69 / 1047,69)
         t = float(resolver("{ticket.total}", ctx))
-        formas = {f"{t:.2f}", f"{t:,.2f}", f"{t:.2f}".replace(".", ","),
-                  f"{t:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
-        if t.is_integer():
-            formas.add(str(int(t)))
+        formas = set().union(*(formas_importe(v) for v in totales_aceptables(ctx.get("ticket") or {"total": t})))
         if not any(f in texto_pagina(page).replace("\u00a0", " ") for f in formas):
             raise PortalError(f"el portal no muestra el total {t:.2f}: los datos no cuadran con el ticket")
 
