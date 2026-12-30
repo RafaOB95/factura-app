@@ -22,7 +22,10 @@ pasos:
   - escribir:
       "#time": "{ticket.texto|hora_compra}"
   - clic: "texto=BUSCAR"
-  - esperar_texto: ["Datos fiscales del receptor", "Captura manual de datos"]
+  # 30/dic/2026: si la estación ya metió el ticket en su factura del público en general, el portal contesta «El ticket
+  # se encuentra en una factura global» y ya no sale el formulario: es respuesta del portal, no falla de la receta.
+  - esperar_texto: ["Datos fiscales del receptor", "Captura manual de datos", "en una factura global"]
+  - error_si_texto: ["[^.\\n]*en una factura global[^.\\n]*"]
   - verificar_total: true
   - clic: "texto=No gracias, usaré mi RFC"
   - esperar: 1
