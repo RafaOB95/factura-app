@@ -92,3 +92,10 @@ def test_clasificar_usa_solo_datos(monkeypatch):
                           {"rfc": "PEGJ800101AB1", "nombre": "JUAN", "cp": "01000", "regimen": "612"})
     assert c["tipo"] == "pregunta" and c["respuesta"] == "Es 612."
     assert "PEGJ800101AB1" in visto["prompt"] and "Efectivo" in visto["prompt"]
+
+
+def test_elegir_por_total_facturable():
+    from backend.correo import elegir_ticket
+    f = {"receptor": "PEGJ800101AB1", "xml": True, "total": 468.0}
+    cands = [{"id": 1, "total": 484.0, "total_facturable": "468.00"}, {"id": 2, "total": 99.0}]
+    assert elegir_ticket(f, cands, "PEGJ800101AB1")["id"] == 1

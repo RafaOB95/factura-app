@@ -120,7 +120,10 @@ def elegir_ticket(f: dict, candidatos: list[dict], rfc_perfil: str) -> dict | No
         return None
     if f.get("total") is None:
         return None
-    mismos = [t for t in candidatos if t.get("total") is not None and abs(float(t["total"]) - f["total"]) <= 0.5]
+    def cuadra(t):
+        # total del ticket, o el facturable cuando el ticket trae cargos que no se facturan (Cinépolis: cargo por servicio)
+        return any(v is not None and abs(float(v) - f["total"]) <= 0.5 for v in (t.get("total"), t.get("total_facturable")))
+    mismos = [t for t in candidatos if cuadra(t)]
     if f.get("emisor") and len(mismos) > 1:
         mismos = [t for t in mismos
                   if (t.get("rfc_emisor") or "").upper().replace("-", "") == f["emisor"]] or mismos
@@ -211,7 +214,8 @@ def revisar(conn, almacen, log=print) -> int:
             if not p:
                 continue   # factura de alguien que no es cliente (no se anota: no es asunto de la app) (p. ej. del dueño del buzón): no se toca
             candidatos = conn.execute(
-                """select t.id, t.user_id, t.total, t.datos->>'rfc_emisor' rfc_emisor from tickets t
+                """select t.id, t.user_id, t.total, t.datos->>'total_facturable' total_facturable,
+                          t.datos->>'rfc_emisor' rfc_emisor from tickets t
                    where t.perfil_id = %s and t.creado > now() - interval '90 days'
                      and t.estado in ('facturado', 'manual', 'rechazado', 'error', 'requiere_usuario')
                      and not (t.datos ? 'sin_factura') and not (t.datos ? 'adjuntos')
