@@ -101,6 +101,11 @@ MENSAJE_EN_PROCESO = "estamos generando tu factura; te avisamos en cuanto esté 
 MENSAJE_YA_FACTURADO = ("El portal indica que este ticket ya fue facturado antes. Si lo facturaste tú, no hace falta "
                         "hacer nada más; si no, revisa con el comercio.")
 
+# El comercio ya reportó el ticket en su factura del público en general: el portal no lo va a facturar aunque se reintente
+EN_FACTURA_GLOBAL = re.compile(r"(en|dentro de) (una|la|su) factura global", re.I)
+MENSAJE_FACTURA_GLOBAL = ("El comercio ya incluyó este ticket en su factura global y su portal ya no deja facturarlo. "
+                          "Pídeles la factura directamente, con tu ticket a la mano, antes de que termine el mes.")
+
 MENSAJE_CELULAR = ("Este portal solo deja facturar desde tu celular. Toca «Facturar desde mi celular»: "
                    "llenamos todo y tú solo confirmas.")
 
@@ -955,6 +960,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     return terminar(conn, t, worker, "manual", MENSAJE_EN_PROCESO, captura)
                 return terminar(conn, t, worker, "requiere_usuario", res.mensaje, captura)
             if res.estado == "rechazado":
+                if (r := cerrar_en_factura_global(conn, t, worker, res, captura)) is not None:
+                    return r
                 if re.search(r"ya (fue|ha sido|se ha) factur|facturado previamente", res.mensaje or "", re.I) \
                         and not emitiendo and not (t["datos"] or {}).get("intento_emitir"):
                     # Nosotros nunca intentamos emitirlo: lo facturó el usuario (u otro) por fuera. No se pierde tiempo
@@ -999,6 +1006,18 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         print(f"[{worker}] error en {t['id']}: {type(e).__name__}: {str(e)[:500]}", flush=True)
         return terminar(conn, t, worker, estado, "tuvimos un problema con este ticket; lo reintentamos solos",
                         reintentar_en=None if emitiendo else 60 * 2 ** min(t["intentos"], 6))
+
+
+def cerrar_en_factura_global(conn, t, worker, res, captura):
+    """El portal contestó que el ticket ya está en la factura global del comercio: no tiene arreglo en línea, así que se
+    cierra con lo que puede hacer el cliente, sin agente ni doctor (Corceles, 30/dic/2026, gastó 5 minutos y una sesión
+    del doctor para llegar a lo mismo)."""
+    if not res.datos.get("rechazo_portal") or not EN_FACTURA_GLOBAL.search(res.mensaje or ""):
+        return None
+    cierre = {"sin_factura": {"motivo": "factura_global", "mensaje": MENSAJE_FACTURA_GLOBAL}}
+    conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+                 (json.dumps(cierre, ensure_ascii=False), t["id"]))
+    return terminar(conn, t, worker, "rechazado", MENSAJE_FACTURA_GLOBAL, captura)
 
 
 # El portal tuvo una falla pasajera o pide esperar: no es un rechazo, se reintenta solo más tarde
