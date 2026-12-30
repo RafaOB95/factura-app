@@ -944,6 +944,13 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 localizar(page, sel, timeout=1)
             except RecetaIncompleta:
                 continue
+            if ctx.get("_vivo"):
+                # La persona la resuelve viendo la pantalla del bot. Antes se rendía aquí y el ticket quedaba
+                # «esperándote» sin nada que tocar en la app (La Mexicana, 30/dic/2026)
+                from . import vivo
+                if vivo.detectar(page):
+                    revisar_vivo(page, ctx)      # si nadie la resuelve, deja el botón «Resolver verificación»
+                    return
             raise RequiereUsuario("el portal pide un CAPTCHA: lo debe resolver el usuario")
 
     elif accion == "captcha_usuario":

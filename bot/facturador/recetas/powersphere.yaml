@@ -15,6 +15,11 @@ nombre: powersphere
 estado: borrador
 modo: asistido
 max_tickets: 20
+# Mientras falten los pasos lo lleva el agente (con estas notas); la casilla la marca una persona desde la app
+notas: >-
+  Entra con «Facturación para Clientes» después de la casilla. Estacionamiento: el nombre impreso arriba del ticket
+  (p. ej. La Mexicana). Ticket: solo los últimos 7 dígitos del recibo (2018001000001/0329037 → 0329037). El portal no
+  revisa la forma de pago: hay que poner la del ticket. «Facturar» emite de inmediato.
 variables:
   url: https://espacia.powersphere.energy/
   estacionamiento: La Mexicana

@@ -746,7 +746,12 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             # Portal con firewall anti-bots comprobado: se factura desde el celular del cliente
             return pasar_a_celular(conn, t, worker, c, p)
         aprendida = (c or {}).get("receta_json")
-        pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or c["modo"] == "asistido") else None
+        # Receta escrita a medias: la lleva el agente desde el principio. Si se corría hasta donde llega, el portal
+        # volvía a pedir la verificación al entrar el agente (y con «No soy un robot» ni siquiera llegaba)
+        a_medias = None if (not c or aprendida or not usar_agente) else receta_a_medias(recetas / f"{c['receta']}.yaml")
+        if a_medias and not (t["datos"] or {}).get("portal") and (a_medias.get("variables") or {}).get("url"):
+            t["datos"] = {**(t["datos"] or {}), "portal": a_medias["variables"]["url"]}
+        pedir = pedir_captcha_factory(conn, almacen, t) if (not c or aprendida or a_medias or c["modo"] == "asistido") else None
         vivo = vivo_factory(conn, almacen, t)
         preguntar = preguntar_factory(conn, almacen, t)
         respuestas = t["datos"].get("respuestas") or {}
@@ -763,7 +768,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 # Ya se aprendió hasta antes de emitir y el usuario factura sin confirmar: emitir directo
                 conn.execute("update tickets set autorizado_en = now() where id = %s", (t["id"],))
                 emitiendo = auto = True
-            if not c or (aprendida and aprendida.get("estado") == "simulada" and emitiendo):
+            if not c or a_medias or (aprendida and aprendida.get("estado") == "simulada" and emitiendo):
                 # Portal desconocido (o aprendido pero nunca emitido): lo maneja el agente con IA
                 c = c or {"clave": None, "nombre": t["datos"].get("comercio") or "comercio", "rfcs": [], "variables": {}}
                 nonlocal_auto = [False]
@@ -786,7 +791,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                     paciencia=paciencia, preguntar=preguntar, respuestas=respuestas,
                     guardar_perfil=guardar_perfil, verificado=bool((c or {}).get("verificado")),
                     releer_direccion=lambda antes: releer_direccion_en_foto(almacen, t, antes),
-                    pista=pista_para_agente(t, None, None) or None)
+                    pista="\n".join(x for x in [
+                        "Lo que ya sabemos de este portal: " + a_medias["notas"] if (a_medias or {}).get("notas") else "",
+                        pista_para_agente(t, None, None)] if x) or None)
                 origen = "agente"
                 if res.estado == "emitido" or (nonlocal_auto[0] and res.fase == "emitir"):
                     emitiendo = True
@@ -1136,6 +1143,15 @@ def releer_si_no_existe(conn, almacen, t: dict, receta: dict | None, res, worker
     conn.execute("update tickets set datos = datos || %s::jsonb, intentos = 0, proximo_intento = now() where id = %s",
                  (json.dumps({**marca, **nuevos}, ensure_ascii=False), t["id"]))
     return nuevos
+
+
+def receta_a_medias(ruta: Path) -> dict | None:
+    """La receta si todavía le faltan pasos (`pendiente`); None si está completa."""
+    try:
+        r = motor.cargar_receta(ruta)
+    except Exception:
+        return None
+    return r if any("pendiente" in p for p in [*(r.get("pasos") or []), *(r.get("emitir") or [])]) else None
 
 
 def receta_de(comercio) -> bool:
@@ -1569,6 +1585,61 @@ def revisar_atorados(conn, limite: int = 1) -> None:
         print(f"[doctor] barrido: {str(t['id'])[:8]} ({t['estado']})", flush=True)
 
 
+def rescatar_sin_salida(conn) -> int:
+    """Tickets que dicen «te esperamos» pero sin nada que la persona pueda hacer en la app (ni código, ni verificación,
+    ni pregunta, ni portal para abrir). Primero se intentan otra vez; si vuelven a quedar igual, se le da el portal con
+    sus datos para copiar. Nunca se quedan callados (La Mexicana, 30/dic/2026)."""
+    filas = conn.execute("""select * from tickets where estado = 'requiere_usuario' and captcha_pedido is null
+          and not coalesce(falta_codigo, false) and pregunta is null
+          and not (datos ?| array['en_celular', 'sin_factura', 'bloqueo_antibot', 'solicitud_correo', 'duplicado_de'])
+          and actualizado < now() - interval '1 minute' limit 5""").fetchall()
+    for t in filas:
+        d = t["datos"] or {}
+        if not d.get("rescatado"):
+            conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                              autorizado_en = null, mensaje = 'buscando en el portal del comercio',
+                              datos = datos || '{"rescatado": true}'::jsonb where id = %s""", (t["id"],))
+        elif d.get("portal"):
+            perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone() or {}
+            p = {**perfil, "uso_cfdi": t["uso_cfdi"],
+                 "correo": correo.direccion_recepcion(t["perfil_id"]) or perfil.get("correo")}
+            url = d["portal"] if str(d["portal"]).startswith("http") else f"https://{d['portal']}"
+            conn.execute("""update tickets set mensaje = %s,
+                              datos = datos || jsonb_build_object('en_celular', %s::jsonb) where id = %s""",
+                         (MENSAJE_A_MANO.format(comercio=d.get("comercio") or "Este comercio"),
+                          json.dumps({"portal": url, "guion": None, "copiar": celular.datos_para_copiar(d, p),
+                                      "firewall": None}, ensure_ascii=False, default=str), t["id"]))
+        else:
+            conn.execute("update tickets set estado = 'manual', mensaje = %s where id = %s", (MENSAJE_EN_PROCESO, t["id"]))
+        print(f"[rescate] {str(t['id'])[:8]}: no tenía nada que mostrar en la app", flush=True)
+    return len(filas)
+
+
+def reintentar_con_receta_nueva(conn) -> int:
+    """Llegó la receta de un comercio que no conocíamos: los tickets que se habían atorado por eso se reintentan solos
+    (Six Flags, 30/dic/2026). No toca los que pudieron haberse emitido ni los que el doctor está viendo."""
+    n = 0
+    for t in conn.execute("""select * from tickets t where comercio_clave is null
+              and estado in ('manual', 'rechazado', 'error') and creado > now() - interval '35 days'
+              and coalesce(vence, current_date) >= current_date
+              and coalesce(mensaje, '') !~* 'emisi[oó]n|emitid|ya est[aá] facturad|ya fue facturad'
+              and not (datos ?| array['en_celular', 'sin_factura', 'bloqueo_antibot', 'solicitud_correo', 'duplicado_de',
+                                      'adjuntos', 'receta_nueva'])
+              and not exists (select 1 from facturas f where f.ticket_id = t.id)
+              and not exists (select 1 from doctor_sesiones d where d.ticket_id = t.id and d.estado = 'corriendo'
+                              and d.creado > now() - interval '45 minutes') limit 20""").fetchall():
+        c = rutear(conn, t)
+        if not receta_de(c) or c["modo"] in ("manual", "celular"):
+            continue
+        conn.execute("""update tickets set comercio_clave = %s, estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                          autorizado_en = null, mensaje = 'reintentando con la corrección',
+                          datos = datos || jsonb_build_object('receta_nueva', %s::text) where id = %s""",
+                     (c["clave"], c["clave"], t["id"]))
+        print(f"[receta nueva] {str(t['id'])[:8]}: se reintenta con {c['clave']}", flush=True)
+        n += 1
+    return n
+
+
 def escalar_a_revision(conn, limite: int = 1) -> int:
     """Segundo nivel: el doctor agotó sus sesiones (o no está disponible) y el ticket sigue sin factura → entra Claude
     desde la nube (backend/revision.py). Antes, aquí se le avisaba al operador «revísalo con Claude»."""
@@ -1824,6 +1895,11 @@ def latido() -> None:
                 revisar_atorados(conn)
             except Exception as e:
                 print(f"[doctor] barrido: {e}", flush=True)
+            for tarea in (rescatar_sin_salida, reintentar_con_receta_nueva):
+                try:
+                    tarea(conn)
+                except Exception as e:
+                    print(f"[{tarea.__name__}] {type(e).__name__}: {str(e)[:200]}", flush=True)
             try:   # nadie se queda esperando sin saberlo
                 vigia(conn)
             except Exception as e:
@@ -1956,8 +2032,11 @@ def sin_trabajo_en_curso() -> bool:
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         n = conn.execute("select count(*) from tickets where estado = 'procesando' and tomado_hasta > now() "
                          "and tomado_por like %s", (socket.gethostname() + "-%",)).fetchone()[0]
-        if doctor.corriendo(conn):
-            return False   # no cortar una sesión del doctor a la mitad
+        # El doctor casi siempre termina en menos de 7 min; si lleva más de 15 está atorado y lo que se publicó puede
+        # ser justo lo que le falta (Six Flags, 30/dic/2026: 40 min de espera). Reiniciar el bot no lo corta.
+        if conn.execute("select 1 from doctor_sesiones where estado = 'corriendo' "
+                        "and creado > now() - interval '15 minutes' limit 1").fetchone():
+            return False
     return n == 0
 
 
