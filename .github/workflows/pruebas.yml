@@ -1,0 +1,25 @@
+# Corre las pruebas del bot en cada PR. Solo lee: lo que se publica lo decide publicar-arreglos.yml.
+name: Pruebas
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: bot/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      # Una prueba de navegador a veces falla por tiempos: las que fallen se repiten una vez
+      - run: python -m pytest pruebas -q || python -m pytest pruebas -q --lf

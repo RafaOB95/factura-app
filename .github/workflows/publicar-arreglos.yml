@@ -1,0 +1,61 @@
+# Publica solos los arreglos de Claude (ramas arreglo-claude/…) cuando pasan las pruebas. Lo pidió Rafa el 30/dic/2026.
+# Corre siempre la versión de main (workflow_run), así que un PR no puede cambiar estas reglas para publicarse a sí mismo.
+# Se queda esperando a Rafa si el PR toca al doctor, el servidor, la base de datos o .github/, o si borra pruebas.
+name: Publicar arreglos
+on:
+  workflow_run:
+    workflows: [Pruebas]
+    types: [completed]
+permissions:
+  contents: write
+  pull-requests: write
+  pages: write
+  actions: write
+concurrency: publicar-arreglos
+jobs:
+  publicar:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'arreglo-claude/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Revisar y publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DUENO: ${{ github.repository_owner }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RAMA: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls?state=open&base=main&head=$DUENO:$RAMA" --jq '.[0] // empty')
+          [ -n "$pr" ] || { echo "No hay PR abierto para esta rama"; exit 0; }
+          n=$(jq -r .number <<<"$pr")
+          [ "$(jq -r .user.login <<<"$pr")" = "$DUENO" ] || { echo "El PR no es del dueño"; exit 0; }
+          [ "$(jq -r .draft <<<"$pr")" = false ] || { echo "Es borrador"; exit 0; }
+          # Lo probado tiene que ser lo último de la rama
+          [ "$(jq -r .head.sha <<<"$pr")" = "$SHA" ] || { echo "Hay cambios más nuevos sin probar"; exit 0; }
+
+          gh api --paginate "repos/$REPO/pulls/$n/files" --jq '.[] | [.status, .filename, (.previous_filename // "")] | @tsv' > archivos.tsv
+          motivo=""
+          if cut -f2,3 archivos.tsv | tr '\t' '\n' | grep -E '^(bot/backend/doctor\.py|bot/servidor/|bot/backend/sql/|\.github/)'; then
+            motivo="toca al doctor, el servidor, la base de datos o las reglas de publicación"
+          elif grep -E $'^(removed\t|renamed\t[^\t]*\t)bot/pruebas/' archivos.tsv; then
+            motivo="borra pruebas"
+          fi
+          if [ -n "$motivo" ]; then
+            gh api "repos/$REPO/issues/$n/comments" -f body="Las pruebas pasan, pero este arreglo $motivo: falta que Rafa lo apruebe." >/dev/null
+            echo "Espera aprobación: $motivo"; exit 0
+          fi
+
+          gh api -X PUT "repos/$REPO/pulls/$n/merge" -f merge_method=squash -f sha="$SHA" --jq .message
+          # Lo que publica este robot no avisa solo a Pages ni a la app de Android
+          if cut -f2 archivos.tsv | grep -qE '^[^/]+\.(js|css|html|webmanifest|svg|png)$'; then
+            gh api -X POST "repos/$REPO/pages/builds" --jq .status || echo "No se pudo pedir la página"
+          fi
+          if cut -f2 archivos.tsv | grep -qE '^(movil/|app\.js$|escaner\.js$|estilos\.css$|index\.html$)'; then
+            gh api -X POST "repos/$REPO/actions/workflows/android.yml/dispatches" -f ref=main || echo "No se pudo pedir el APK"
+          fi

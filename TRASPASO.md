@@ -97,8 +97,10 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
    reintenta a ciegas.
 4. **El cliente no ve detalles internos** («ajustando el portal», selectores, recetas). Ver `mensajeCliente()` en
    `app.js` y `mensaje_cliente()` en `worker.py`.
-5. **Merges a `main` con aprobación del dueño.** La tarea automática puede mezclar sola arreglos con pruebas que no
-   toquen rutas delicadas: `bot/backend/doctor.py`, `bot/servidor/`, `bot/backend/sql/`, `.github/`.
+5. **Publicación en `main`.** Un arreglo de Claude va en una rama `arreglo-claude/<tema>` con su prueba y su PR: GitHub
+   corre las pruebas (`pruebas.yml`) y, si pasan, lo publica solo (`publicar-arreglos.yml`). Esperan al dueño los que
+   tocan rutas delicadas (`bot/backend/doctor.py`, `bot/servidor/`, `bot/backend/sql/`, `.github/`) o borran pruebas,
+   y cualquier rama con otro nombre.
 6. **Nada de llaves ni contraseñas en el código ni en chats.** Viven en el servidor (`/etc/factura.env`,
    `/etc/factura-fcm.json`); se cargan con los scripts de `bot/servidor/activar-*.sh`, que el dueño corre.
 7. **No mencionar a los clientes que se usa IA de un proveedor en particular.**
