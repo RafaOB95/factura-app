@@ -227,6 +227,14 @@ el_remolkito:         # Tacos Remolkito: factura.elremolkito.mx redirige a autof
   modo: auto
   variables: {url: https://factura.elremolkito.mx}
 
+el_bajio:   # portal propio facturacionrestauranteelbajio.com.mx; verificado 30/dic/2026 (la descarga; la emisión la lleva el agente)
+  rfc: [CVI010928E14]
+  alias: [el bajío, el bajio, restauranteelbajio.com.mx, lacalle]
+  dominio: restauranteelbajio.com.mx
+  receta: el_bajio
+  modo: auto
+  variables: {url: https://facturacionrestauranteelbajio.com.mx/}
+
 oxxo_gas:
   alias: [oxxo gas]
   modo: asistido
