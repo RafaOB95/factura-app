@@ -668,11 +668,8 @@ def total_cuadra(page, ticket: dict) -> bool:
     """¿El portal muestra el total del ticket? (1047.69, 1,047.69 o 1047,69)"""
     if ticket.get("total") in (None, ""):
         return False
-    t = float(ticket["total"])
     texto = page.inner_text("body").replace("\u00a0", " ")
-    formas = {f"{t:.2f}", f"{t:,.2f}", f"{t:.2f}".replace(".", ","), f"{t:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}
-    if t.is_integer():
-        formas.add(f"{int(t)}")
+    formas = set().union(*(motor.formas_importe(v) for v in motor.totales_aceptables(ticket)))
     return any(f in texto for f in formas)
 
 

@@ -11,6 +11,16 @@ def test_pantalla_correcta():
     assert motor.revisar_confirmacion(t, PERFIL, {"total": 1047.69}) == ([], [])
 
 
+def test_total_sin_propina_cuando_cuadra():
+    # El Bajío 30/dic/2026: el portal muestra el subtotal (855.00); el ticket pagó 940.50 con propina 85.50
+    t = "RFC XAXX010101AB1\nJUANA PEREZ LOPEZ\nTOTAL: $855.00"
+    ok = {"total": 940.5, "subtotal": "855.00", "propina": "85.50"}
+    assert "total" not in motor.revisar_confirmacion(t, PERFIL, ok)[1]
+    # sin propina que lo explique, un total distinto sigue sin cuadrar
+    assert "total" in motor.revisar_confirmacion(t, PERFIL, {"total": 940.5, "subtotal": "855.00"})[1]
+    assert "total" in motor.revisar_confirmacion(t, PERFIL, {"total": 940.5, "subtotal": "855.00", "propina": "10"})[1]
+
+
 def test_portal_con_otro_cp_regimen_y_uso():
     t = "RFC XAXX010101AB1 Juana Perez Lopez C.P. 06600 Régimen Fiscal 626 Uso de CFDI S01 Total 50.00"
     problemas, _ = motor.revisar_confirmacion(t, PERFIL, {"total": 50})
