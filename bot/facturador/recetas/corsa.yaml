@@ -23,6 +23,14 @@ pasos:
       "#razon": "{perfil.nombre}"
       "name=cp": "{perfil.cp}"
       "name=email": "{perfil.correo}"
+  # 30/dic: el domicilio sale de la constancia de situación fiscal que el cliente sube en su perfil (datos_extra)
+  - llenar:
+      "name=calle": "{perfil.calle}"
+      "name=no": "{perfil.num_ext}"
+      "name=col": "{perfil.colonia}"
+      "name=edo": "{perfil.estado}"
+      "name=mun": "{perfil.municipio}"
+    si: perfil.calle
   # Verificado 25/dic: calle, no, colonia, estado y municipio son obligatorios (No.Int y teléfono no); el perfil no los trae.
   - completar_vacios:
       campos: ["name=calle", "name=no", "name=col", "name=edo", "name=mun"]
