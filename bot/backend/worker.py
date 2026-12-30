@@ -1026,14 +1026,22 @@ FALLA_PASAJERA = re.compile(r"ha ocurrido un error|error (interno|inesperado|al 
                             r"no disponible|security violation|"
                             r"servicio no disponible|temporalmente|timeout|tiempo de espera", re.I)
 ESPERAS_PORTAL = [30 * 60, 2 * 3600, 8 * 3600, 24 * 3600]
+# Un tropiezo suelto del portal, que no pide esperar: primero un intento a los 5 min (uno solo, para no insistirle).
+# Santa Fe, 30/dic/2026: un ticket recibió el error y el siguiente pasó dos segundos después; el primero esperó 30 min.
+FALLA_SUELTA = re.compile(r"ha ocurrido un error|error (interno|inesperado)", re.I)
+ESPERA_CORTA = 5 * 60
 
 
 def reintento_por_falla_del_portal(conn, t, worker, res, captura):
     """Si el portal falló por su lado («ha ocurrido un error», «intente en media hora»), el ticket se reintenta
-    solo con esperas crecientes (30 min, 2 h, 8 h, 24 h) en vez de quedarse rechazado esperando a una persona."""
+    solo con esperas crecientes (5 min si fue un tropiezo suelto, 30 min, 2 h, 8 h, 24 h) en vez de quedarse
+    rechazado esperando a una persona."""
     if not FALLA_PASAJERA.search(res.mensaje or ""):
         return reintento_por_ticket_reciente(conn, t, worker, res, captura)
     n = int((t["datos"] or {}).get("reintentos_portal") or 0)
+    if n == 0 and FALLA_SUELTA.search(res.mensaje or "") and not (t["datos"] or {}).get("reintento_corto"):
+        conn.execute("update tickets set datos = datos || '{\"reintento_corto\": true}'::jsonb where id = %s", (t["id"],))
+        return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=ESPERA_CORTA)
     if n >= len(ESPERAS_PORTAL):
         return None
     conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_portal', %s::int) where id = %s",

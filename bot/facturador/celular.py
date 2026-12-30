@@ -8,7 +8,7 @@ abren normal. No se intenta saltar ese bloqueo: el ticket se le pasa al cliente 
 navegador DENTRO de su celular, llena todo con un «guion» y el cliente da el último toque («Facturar»).
 
 - `guion(nombre, ticket, perfil)`: arma los pasos concretos (con los valores ya puestos) desde facturador/celular/*.yaml.
-- `firma_antibot(...)`: reconoce las páginas de bloqueo de Cloudflare, Akamai, Imperva y FortiWeb.
+- `firma_antibot(...)`: reconoce las páginas de bloqueo de Cloudflare, Akamai, Imperva, FortiWeb y F5.
 - `sonda(url)`: abre el portal UNA vez con el mismo navegador del bot y dice si lo bloquea un firewall (para saber,
   cuando algo falla, si es un bloqueo firme o un error nuestro).
 """
@@ -28,6 +28,7 @@ DIR = Path(__file__).resolve().parent / "celular"
 FIRMA_TEXTO = re.compile(r"web page blocked|attack id\s*:?\s*\d|attention required!?\s*\|?\s*cloudflare|"
                          r"access denied.{0,200}reference\s*#|request unsuccessful\. incapsula|"
                          r"incapsula incident id|pardon our interruption|"
+                         r"the requested url was rejected\..{0,80}your support id is|"
                          r"verifying that you are not a robot|verify you are human|checking if the site connection is secure",
                          re.I | re.S)
 FIRMA_TITULO = re.compile(r"^(attention required|access denied|just a moment\.\.\.|"
@@ -42,6 +43,7 @@ def firma_antibot(texto: str = "", titulo: str = "", status: int | None = None, 
           "Akamai" if "akamai" in servidor or "akamai-grn" in h else
           "Imperva" if "x-iinfo" in h or "incap" in h.get("set-cookie", "").lower() else
           "FortiWeb" if re.search(r"attack id", texto or "", re.I) else
+          "F5" if re.search(r"requested url was rejected", texto or "", re.I) else
           "hCaptcha" if re.search(r"hcaptcha|not a robot", texto or "", re.I) else None)
     pagina = bool(FIRMA_TEXTO.search(texto or "") or FIRMA_TITULO.search((titulo or "").strip()))
     if pagina:
