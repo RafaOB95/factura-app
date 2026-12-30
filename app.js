@@ -462,6 +462,12 @@ function vPerfil() {
       <label class="campo" for="pCor">Correo para recibir facturas<input id="pCor" type="email" value="${esc(p.correo)}" required></label>
       <label class="campo" for="pUso">Uso de CFDI para todos los tickets
         <select id="pUso">${USOS.map(([c, n]) => `<option value="${c}" ${p.uso_cfdi === c ? "selected" : ""}>${c} · ${n}</option>`).join("")}</select></label>
+      <div class="campo">Constancia de situación fiscal (PDF)
+        <span class="mini">${p.constancia_path ? "✓ Guardada. Con ella llenamos tu domicilio fiscal y la mandamos a los comercios que la piden." : "Opcional: algunos comercios la piden. Con ella llenamos tu domicilio solos."}</span>
+        ${(p.datos_extra || {}).constancia_aviso ? `<span class="mini" style="color:var(--err,#b00)">Ojo: ${esc(p.datos_extra.constancia_aviso)}.</span>` : ""}
+        ${p.id ? `<label class="btn full" for="pCsf">${p.constancia_path ? "Cambiar constancia" : "Subir constancia"}</label>
+          <input id="pCsf" type="file" accept="application/pdf,.pdf" hidden>` : `<span class="mini">Guarda tus datos primero para poder subirla.</span>`}
+      </div>
       <details${Object.keys(p.datos_extra || {}).length ? " open" : ""}><summary class="mini">Domicilio fiscal (solo algunos portales lo piden; si falta, te lo preguntamos)</summary>
         ${DOMICILIO.map(([k, n]) => `<label class="campo" for="pX_${k}">${n}<input id="pX_${k}" data-extra="${k}" type="text" value="${esc((p.datos_extra || {})[k] || "")}"></label>`).join("")}
       </details>
@@ -1141,6 +1147,22 @@ async function enviarTicket() {
 }
 
 document.addEventListener("change", async ev => {
+  if (ev.target.id === "pCsf" && ev.target.files[0]) {
+    const f = ev.target.files[0]; ev.target.value = "";
+    if (!(f.type === "application/pdf" || /\.pdf$/i.test(f.name))) return toast("Sube la constancia en PDF.");
+    if (f.size > 10e6) return toast("El PDF pesa demasiado (máximo 10 MB).");
+    if (!perfil?.id) return toast("Guarda tus datos primero.");
+    toast("Subiendo…");
+    const ruta = `${usuario.id}/constancia/${perfil.id}-${Date.now()}.pdf`;
+    const up = await sb.storage.from("tickets").upload(ruta, f, { contentType: "application/pdf" });
+    if (up.error) return toast("No se pudo subir: " + up.error.message);
+    const extra = { ...(perfil.datos_extra || {}) }; delete extra.constancia_leida;
+    const r = await sb.from("perfiles_fiscales").update({ constancia_path: "tickets/" + ruta, datos_extra: extra })
+      .eq("id", perfil.id).select().single();
+    if (r.error) return toast("No se pudo guardar: " + r.error.message);
+    perfil = r.data; perfiles = perfiles.map(x => x.id === perfil.id ? perfil : x);
+    pintar(); return toast("Constancia guardada; en un minuto llenamos tu domicilio");
+  }
   if (ev.target.id === "inArchivo" && ev.target.files.length > 1) {
     const archivos = [...ev.target.files]; ev.target.value = "";
     const fotos = archivos.filter(f => !/pdf/i.test(f.type) && !/\.pdf$/i.test(f.name));

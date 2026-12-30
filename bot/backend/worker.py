@@ -1683,6 +1683,12 @@ def latido() -> None:
                 revisar_correo(conn)
             except Exception as e:
                 print(f"[correo] {e}", flush=True)
+            try:   # constancias de situación fiscal recién subidas: domicilio fiscal al perfil
+                from .almacen import desde_entorno as _alm
+                from .constancia import leer_pendientes
+                leer_pendientes(conn, _alm(), log=lambda m: print(m, flush=True))
+            except Exception as e:
+                print(f"[constancia] {e}", flush=True)
             try:   # fotos de tickets atorados, para revisarlas desde la base en caso de duda
                 from .almacen import desde_entorno
                 from .revision import copiar_pendientes
