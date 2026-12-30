@@ -107,6 +107,17 @@ autopista_chamapa:    # Autopista La Venta – Chamapa (Grupo IDEAL). Firewall a
   modo: celular
   variables: {url: https://www.facturacioncha-vta.com.mx/}
 
+patio_santa_fe:       # Estacionamiento Patio Santa Fe (RFC emisor DBM11011043A). Portal estacionamientos.fibrauno.mx:
+  # Cloudflare lo bloquea SIEMPRE desde el servidor («Sorry, you have been blocked», 30/dic/2026, 2 de 2). Se factura
+  # desde el celular del cliente (modo celular). Aún sin guion en facturador/celular/: la app muestra el portal y los
+  # datos para copiar; falta escribir el guion cuando alguien vea las pantallas desde un navegador de persona.
+  nombre: Patio Santa Fe
+  rfc: [DBM11011043A]
+  alias: [patio santa fe, fibrauno, estacionamientos fibrauno]
+  dominio: fibrauno.mx
+  modo: celular
+  variables: {url: https://estacionamientos.fibrauno.mx}
+
 sede_cafe:            # Sede Café / Caferitmo (portal Arkios). Verificado 18/dic/2026: arkios.tax/sedecafe redirige a
   # arkios.io/sedecafe/facturacion/ y muestra un hCaptcha («Verifying that you are not a robot») antes del formulario;
   # a veces el navegador del servidor no pasa. 18/dic/2026 (2.ª corrida) el formulario sí cargó sin captcha y se
