@@ -74,3 +74,20 @@ emitir:
   - llenar: {"#invoice_form_email_input": "{perfil.correo}"}
   - clic: "#invoice_form_btn_submit"
   - esperar_texto: "enviada al correo"
+
+# Factura ya emitida a la que le falta el XML: se pide que la reenvíen al correo (el XML no se baja en pantalla) y
+# correo.revisar se la agrega. Son los mismos pasos del final de `emitir`; aquí no se factura nada.
+recuperar:
+  - ir: https://facturacion-clientes.walmart.com/ticket
+  - clic: "#popup_btn_accept"
+    opcional: true
+  - clic: "texto=Obtener factura"
+    opcional: true
+  - clic: "#invoice_tab_consulta"
+  - llenar: {"#numeroDeTicketoFactura": "{ticket.tc}"}
+  - clic: "#form_btn_accept"
+  - esperar: 5
+  - marcar: "input[name=method][value=email]"
+  - llenar: {"#invoice_form_email_input": "{perfil.correo}"}
+  - clic: "#invoice_form_btn_submit"
+  - esperar_texto: "enviada al correo"

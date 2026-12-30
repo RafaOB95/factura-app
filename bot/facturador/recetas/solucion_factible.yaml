@@ -72,6 +72,20 @@ pasos:
   - leer: {subtotal: "Subtotal\\s*\\$\\s*([\\d.,]+)", total_portal: "Total\\s*\\$\\s*([\\d.,]+)"}
   - verificar_texto: "{ticket.total|monto2}"
 
+# Factura ya emitida a la que le falta el XML: se baja de «Descargar factura» (no pide captcha y no factura nada)
+recuperar:
+  - ir: "{base}/{slug}/m/download.jsp"
+  - llenar:
+      "#txt_ticket": "{ticket.folio|sin_diagonal|sin_espacios}"
+      "#txt_fecha": "{ticket.fecha}"
+      "#txt_importe": "{ticket.total|entero_si_cabe}"
+      "name=rfc": "{perfil.rfc}"
+  - clic: "texto=Buscar"
+  - esperar_texto: "Descarga Directa"
+  - descargar:
+      "factura.pdf": {selector: "#aPdf", modo: clic}
+      "factura.xml": {selector: "#aXml", modo: clic}
+
 # Punto de no retorno: solo con emitir=True
 emitir:
   - clic: "#btn_generar_factura"

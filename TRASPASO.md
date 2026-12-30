@@ -74,6 +74,9 @@ independientes (régimen 612 / RESICO).
   vigía (`worker.escalar_a_revision`) dispara la tarea de Claude Code en la nube ("Arreglar tickets fallidos de
   Factura"), que investiga, arregla con prueba y mezcla si pasan las pruebas (salvo rutas delicadas, ver abajo).
   Cómo salió la última llamada: `app_config` → `revision_estado`. Solo si a las 3 h sigue igual se avisa al operador.
+- **XML faltante** (la factura se emitió pero la app solo tiene el PDF, o nada): el ticket se queda en «Facturado» y
+  `worker.recuperar_xml` corre el bloque `recuperar:` de la receta cuando la cola está vacía (nunca `pasos` ni `emitir`).
+  Si el XML llega por correo, `correo.completar_factura` lo agrega a la factura que ya existía.
 - `sembrar_comercios.sincronizar`: al arrancar lleva a la base lo que cambió en `comercios.yaml` (RFC, alias,
   variables, dominio, plazo) también para comercios que ya existían.
 - `bot/backend/avisos.py`: notificaciones (Web Push y Android vía Firebase FCM, proyecto `factura-19038`).
