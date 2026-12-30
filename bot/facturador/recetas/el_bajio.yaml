@@ -1,0 +1,40 @@
+# El Bajío (facturacionrestauranteelbajio.com.mx). Verificado el 30/dic/2026 SIN emitir:
+# - Pantalla 1: folio (CHK) #textfolio, sucursal #cmsucursal (<select> por nombre «Suc. San Ángel»), fecha #cmfecha
+#   (ya viene con la de hoy) y «TOTAL (SIN PROPINA)» #texttotal = el SUBTOTAL del ticket (855.00, no los 940.50 con propina).
+# - Si el ticket ya se facturó, el portal dice «ESTE TICKET YA SE ENCUENTRA FACTURADO.»: se baja de «DESCARGAR» (RFC ->
+#   lista de facturas -> fila con el folio del ticket -> ícono save_alt -> «DESCARGAR PDF/XML»). Esos enlaces son data:
+#   (base64), que el motor ya sabe decodificar.
+# SIN VERIFICAR: las pantallas siguientes (RFC, forma de pago #cmtfactura «Consumo de alimentos», GENERAR/ACEPTAR);
+# esas el agente las recorrió solo, aún no están en receta.
+nombre: el_bajio
+estado: borrador
+variables:
+  url: https://facturacionrestauranteelbajio.com.mx/
+pasos:
+  - ir: "{url}"
+  - clic: "texto=FACTURAR"
+  - esperar_texto: ["FOLIO DE TICKET"]
+  - llenar:
+      "#textfolio": "{ticket.chk}"
+      "#texttotal": "{ticket.subtotal}"
+  - seleccionar:
+      "#cmsucursal": "{sucursal}"
+  - clic: "texto=CONTINUAR"
+  - esperar: 3
+  - si_ya_facturado:
+      texto: "YA SE ENCUENTRA FACTURADO"
+      pasos:
+        - ir: "{url}"
+        - clic: "texto=DESCARGAR"
+        - llenar: {"input": "{perfil.rfc}"}
+        - clic: "texto=CONTINUAR"
+        - esperar_texto: ["FOLIO TICKET"]
+        - clic: "xpath=(//*[normalize-space(text())='{ticket.chk}'])[1]/preceding::a[starts-with(@href,'/Visor/')][1]"
+        - esperar: 2
+        - clic: "texto=save_alt"
+        - esperar: 2
+      descargar:
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "texto=DESCARGAR PDF", modo: enlace}
+        "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "texto=DESCARGAR XML", modo: enlace}
+  - pendiente: "El Bajío: faltan por grabar las pantallas de RFC, forma de pago y conceptos para tickets nuevos"
+emitir: []

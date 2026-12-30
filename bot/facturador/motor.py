@@ -1028,10 +1028,10 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             if modo == "enlace":
                 # Descarga con la misma sesión del navegador, sin abrir el visor de PDF.
                 href = el.get_attribute("href")
-                r = page.request.get(_url_abs(page, href))
-                if not r.ok:
-                    raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
-                destino.write_bytes(r.body())
+                try:
+                    destino.write_bytes(_bajar_enlace(page, href))
+                except PortalError as e:
+                    raise PortalError(f"{e} de {nombre}")
             elif modo == "ventana":
                 # El botón pide una liga firmada (p. ej. CloudFront) y la abre con window.open: se captura la liga
                 page.evaluate("""() => { window.__ligas = []; window.open = (u) => { window.__ligas.push(String(u)); return null; }; }""")
@@ -1115,6 +1115,9 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
         if ya:
             if arg.get("ir"):
                 _ejecutar_accion(page, {"ir": arg["ir"]}, ctx, res, salida)
+            # `pasos`: acciones previas a la descarga (El Bajío: ir a «Descargar», RFC, abrir la fila y el menú de guardar)
+            for paso in arg.get("pasos") or []:
+                _ejecutar_accion(page, paso, ctx, res, salida)
             if arg.get("esperar_texto"):
                 # La lista de facturas se pinta después de cargar la página (Parrot): se espera a que aparezca
                 limite = time.time() + 30
@@ -1186,9 +1189,10 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             href = el.get_attribute("href") or ""
             try:
                 if href and not href.startswith(("javascript", "#")):
-                    r = page.request.get(_url_abs(page, href))
-                    if r.ok:
-                        destino.write_bytes(r.body())
+                    try:
+                        destino.write_bytes(_bajar_enlace(page, href))
+                    except PortalError:
+                        pass
                 else:
                     antes = list(page.context.pages)
                     try:
@@ -1364,9 +1368,7 @@ def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resulta
         try:
             el = localizar(page, spec["selector"])
             if modo == "enlace":
-                r = page.request.get(_url_abs(page, el.get_attribute("href")))
-                if r.ok:
-                    destino.write_bytes(r.body())
+                destino.write_bytes(_bajar_enlace(page, el.get_attribute("href")))
             else:
                 with page.expect_download(timeout=30_000) as d:
                     el.click()
@@ -1377,6 +1379,30 @@ def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resulta
 
 def _url_abs(page: Page, href: str) -> str:
     return page.evaluate("h => new URL(h, location.href).href", href)
+
+
+def _cuerpo_data_uri(href: str) -> bytes | None:
+    """Bytes de un enlace `data:...;base64,...` (o None si no lo es). El Bajío 30/dic/2026: el visor de facturas
+    pone el PDF y el XML en enlaces data: y page.request.get no los entiende (la factura salía «sin archivos»)."""
+    if not (href or "").lower().startswith("data:"):
+        return None
+    import base64
+    from urllib.parse import unquote_to_bytes
+    cab, _, datos = href.partition(",")
+    if ";base64" in cab.lower():
+        return base64.b64decode(unquote_to_bytes(datos) + b"=" * (-len(datos) % 4))
+    return unquote_to_bytes(datos)
+
+
+def _bajar_enlace(page: Page, href: str) -> bytes:
+    """Descarga un enlace con la sesión del navegador; los `data:` se decodifican sin red."""
+    cuerpo = _cuerpo_data_uri(href)
+    if cuerpo is not None:
+        return cuerpo
+    r = page.request.get(_url_abs(page, href))
+    if not r.ok:
+        raise PortalError(f"descarga fallida ({r.status})")
+    return r.body()
 
 
 # --------------------------------------------------------------------------- receta completa

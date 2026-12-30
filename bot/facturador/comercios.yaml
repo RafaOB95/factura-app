@@ -130,6 +130,33 @@ sede_cafe:            # Sede Café / Caferitmo (portal Arkios). Verificado 18/di
   modo: auto
   variables: {url: https://arkios.tax/sedecafe}
 
+el_bajio:             # El Bajío (restaurantes). Portal verificado 30/dic/2026; la sucursal sale del nombre impreso
+  alias: [el bajío, el bajio, restauranteelbajio.com.mx]
+  dominio: restauranteelbajio.com.mx
+  receta: el_bajio
+  modo: auto
+  variables:
+    por_nombre:
+      san angel: {sucursal: "Suc. San Ángel"}
+      polanco: {sucursal: "Suc. Polanco"}
+      palmas: {sucursal: "Suc. Palmas"}
+      santa fe: {sucursal: "Suc. Centro Santa Fe"}
+      lindavista: {sucursal: "Suc. Lindavista"}
+      acoxpa: {sucursal: "Suc. Acoxpa"}
+      artz: {sucursal: "Suc. Artz"}
+      bolivar: {sucursal: "Suc. Bolivar"}
+      cuitlahuac: {sucursal: "Suc. Cuitláhuac"}
+      delta: {sucursal: "Suc. Delta"}
+      insurgentes: {sucursal: "Suc. Insurgentes"}
+      interlomas: {sucursal: "Suc. Interlomas"}
+      miyana: {sucursal: "Suc. Miyana"}
+      mundo e: {sucursal: "Suc. Mundo E"}
+      oasis: {sucursal: "Suc. Oasis"}
+      reforma: {sucursal: "Suc. Reforma"}
+      toreo: {sucursal: "Suc. Toreo"}
+      universidad: {sucursal: "Suc. Universidad"}
+      vallejo: {sucursal: "Suc. Vallejo"}
+
 parrot:               # Parrot Software: muchos restaurantes; se reconoce por el dominio del portal
   dominio: facturacion.parrot.rest
   receta: parrot
