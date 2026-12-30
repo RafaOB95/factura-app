@@ -16,7 +16,7 @@ independientes (régimen 612 / RESICO).
 | Pieza | Dónde | Qué hace |
 |---|---|---|
 | App web / PWA | raíz del repo (`index.html`, `app.js`, `estilos.css`, `sw.js`), publicada en GitHub Pages desde `main` | Subir fotos, ver tickets y facturas, perfiles fiscales (varios RFC), avisos |
-| App nativa | `movil/` (Capacitor 9) | Android: APK que arma GitHub Actions (`.github/workflows/android.yml`, release `android-prueba`). iPhone: se instala desde Xcode con cuenta gratuita (caduca cada 7 días, sin notificaciones). Las apps nativas traen una **copia** de la página: los cambios de la web solo llegan reinstalando |
+| App nativa | `movil/` (Capacitor 9) | Android: APK que arma GitHub Actions (`.github/workflows/android.yml`, release `android-prueba`). iPhone: se instala desde Xcode con cuenta gratuita (caduca cada 7 días, sin notificaciones). Las apps instaladas desde el 30/dic/2026 abren con la última versión publicada (`movil/arranque.js`) y, sin conexión, con la copia que traen; las anteriores solo cambian reinstalando. Lo que toca código nativo (`movil/ios`, `movil/android`, plugins) siempre pide reinstalar |
 | Base de datos | Supabase (proyecto `cfvpgyxloxdrdsgpgqnn`) | Tablas `tickets`, `facturas`, `perfiles_fiscales`, `comercios`, `eventos` (historial de estados), `diagnosticos`, `doctor_sesiones`, `uso_ia` (costo de IA por ticket), `push_suscripciones`. Fotos y archivos en Storage (bucket `tickets`) |
 | Bot | `bot/` en un servidor AWS Lightsail (`/opt/factura`, servicio `factura-bot`, variables en `/etc/factura.env`). **Se actualiza solo desde `main` cada 5 min** | Lee el ticket (OCR + IA), elige el comercio y su receta, llena el portal con Playwright, emite y guarda XML/PDF |
 
