@@ -1027,11 +1027,7 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             el = localizar(page, spec["selector"])
             if modo == "enlace":
                 # Descarga con la misma sesión del navegador, sin abrir el visor de PDF.
-                href = el.get_attribute("href")
-                r = page.request.get(_url_abs(page, href))
-                if not r.ok:
-                    raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
-                destino.write_bytes(r.body())
+                destino.write_bytes(_cuerpo_de_enlace(page, el.get_attribute("href"), nombre))
             elif modo == "ventana":
                 # El botón pide una liga firmada (p. ej. CloudFront) y la abre con window.open: se captura la liga
                 page.evaluate("""() => { window.__ligas = []; window.open = (u) => { window.__ligas.push(String(u)); return null; }; }""")
@@ -1364,9 +1360,7 @@ def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resulta
         try:
             el = localizar(page, spec["selector"])
             if modo == "enlace":
-                r = page.request.get(_url_abs(page, el.get_attribute("href")))
-                if r.ok:
-                    destino.write_bytes(r.body())
+                destino.write_bytes(_cuerpo_de_enlace(page, el.get_attribute("href")))
             else:
                 with page.expect_download(timeout=30_000) as d:
                     el.click()
@@ -1377,6 +1371,20 @@ def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resulta
 
 def _url_abs(page: Page, href: str) -> str:
     return page.evaluate("h => new URL(h, location.href).href", href)
+
+
+def _cuerpo_de_enlace(page: Page, href: str, nombre: str = "archivo") -> bytes:
+    """Contenido de un enlace de descarga. Los `data:...;base64,` (El Bajío, 30/dic/2026: «DESCARGAR PDF/XML» del visor
+    son así) se decodifican aquí, porque `page.request.get` no los soporta; el resto se pide con la sesión del navegador."""
+    if (href or "").startswith("data:"):
+        import base64
+        import urllib.parse
+        cabecera, _, datos = href.partition(",")
+        return base64.b64decode(datos) if cabecera.endswith(";base64") else urllib.parse.unquote_to_bytes(datos)
+    r = page.request.get(_url_abs(page, href))
+    if not r.ok:
+        raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
+    return r.body()
 
 
 # --------------------------------------------------------------------------- receta completa
