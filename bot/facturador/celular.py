@@ -112,12 +112,24 @@ def guion(nombre: str, datos: dict, perfil: dict) -> dict:
             "exito": r.get("exito", []), "errores": r.get("errores", [])}
 
 
-def datos_para_copiar(datos: dict, perfil: dict) -> list[list[str]]:
-    """Lo que el cliente tendría que escribir si el llenado automático no funciona (o en la versión web)."""
+def datos_para_copiar(datos: dict, perfil: dict, receta: str | None = None) -> list[list[str]]:
+    """Lo que el cliente tendría que escribir si el llenado automático no funciona (o en la versión web).
+    Si la receta del comercio dice cómo pide el portal cada dato (`copiar`), eso va primero y tal como lo pide."""
     d = _ticket(datos)
+    propias = []
+    ruta = Path(__file__).resolve().parent / "recetas" / f"{receta}.yaml"
+    if receta and ruta.exists():
+        for k, v in (motor.cargar_receta(ruta).get("copiar") or {}).items():
+            try:
+                propias.append([k, motor.resolver(str(v), {"ticket": d, "perfil": perfil})])
+            except motor.RecetaIncompleta:
+                continue      # ese dato no se leyó
+    if propias:
+        d = {**d, "folio": None}      # el portal no pide el folio completo: ya va como lo pide
     filas = [["Folio", d.get("folio")], ["ID de tránsito", d.get("id_transito")], ["Entronque", d.get("entronque")],
              ["Carril", d.get("carril")], ["Fecha", d.get("fecha")], ["Hora", d.get("hora")],
              ["Total", d.get("total")], ["RFC", perfil.get("rfc")], ["Nombre", perfil.get("nombre")],
              ["Código postal", perfil.get("cp")], ["Régimen", perfil.get("regimen")],
              ["Uso del CFDI", perfil.get("uso_cfdi")], ["Correo", perfil.get("correo")]]
-    return [[k, str(v)] for k, v in filas if v not in (None, "")]
+    ya = {k for k, _ in propias}
+    return propias + [[k, str(v)] for k, v in filas if v not in (None, "") and k not in ya]

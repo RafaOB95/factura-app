@@ -239,6 +239,7 @@ FILTROS = {
     "sin_ceros": lambda v: str(v).lstrip("0") or "0",                  # folio 000000031019 → 31019
     # Deprisa (14/dic): el "Recibo 52237" impreso en el ticket es el campo "Recibo" del portal; solo viene en el texto
     "recibo_texto": lambda v: (re.search(r"Recibo\s*[:#]?\s*(\d{3,})", str(v), re.I) or [None, ""])[1],
+    "sin_parentesis": lambda v: re.sub(r"\s*\([^)]*\)", "", str(v)).strip(),   # La Mexicana (Espacia) → La Mexicana
     "ultimos7": lambda v: re.sub(r"\D", "", str(v))[-7:],
     # Parco (19/dic): el portal pide los últimos 8 caracteres del número de boleto, que es un UUID (hexadecimal);
     # el OCR lee «1» como «l» y «0» como «O», así que se normaliza a hex antes de cortar.

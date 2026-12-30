@@ -20,6 +20,11 @@ notas: >-
   Entra con «Facturación para Clientes» después de la casilla. Estacionamiento: el nombre impreso arriba del ticket
   (p. ej. La Mexicana). Ticket: solo los últimos 7 dígitos del recibo (2018001000001/0329037 → 0329037). El portal no
   revisa la forma de pago: hay que poner la del ticket. «Facturar» emite de inmediato.
+# Lo que se le da al cliente para copiar cuando lo factura desde su celular, tal como lo pide el portal
+copiar:
+  Estacionamiento: "{ticket.comercio|sin_parentesis}"
+  Ticket: "{ticket.folio|ultimos7}"
+  Forma de pago: "{ticket.forma_pago_sat|forma_pago_texto}"
 variables:
   url: https://espacia.powersphere.energy/
   estacionamiento: La Mexicana

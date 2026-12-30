@@ -110,6 +110,10 @@ MENSAJE_CELULAR = ("Este portal solo deja facturar desde tu celular. Toca «Fact
                    "llenamos todo y tú solo confirmas.")
 
 
+MENSAJE_CELULAR_COPIAR = ("Este portal solo deja facturar desde tu celular. Toca «Abrir el portal» y copia los datos de "
+                          "abajo; la factura te llega a tu correo y la guardamos aquí.")
+
+
 def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, firewall: str | None = None,
                     portal: str | None = None) -> str:
     """El portal bloquea bots (firewall de ellos): no se intenta saltar. El ticket pasa al cliente, que lo factura
@@ -124,15 +128,30 @@ def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, fi
         except motor.RecetaIncompleta as e:
             falta = str(e)
     url = (g or {}).get("portal") or portal or d.get("portal") or ((c or {}).get("variables") or {}).get("url")
-    en_celular = {"portal": url, "guion": g, "copiar": celular.datos_para_copiar(d, perfil),
+    en_celular = {"portal": url, "guion": g, "copiar": celular.datos_para_copiar(d, perfil, (c or {}).get("receta")),
                   "firewall": firewall, "falta": falta}
-    conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
+    # Ya no se le pide la verificación en la pantalla del bot: la app mostraría ese botón antes que el portal
+    conn.execute("update tickets set falta_codigo = false, datos = (datos - 'vivo') || %s::jsonb where id = %s",
                  (json.dumps({"en_celular": en_celular}, ensure_ascii=False, default=str), t["id"]))
     t = {**t, "datos": {**d, "en_celular": en_celular}}
     nombre = d.get("comercio") or (c or {}).get("nombre") or "Tu ticket"
     avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre}: factúralo desde tu celular",
-                          "Llenamos todo; tú solo tocas «Facturar».", t["id"])
-    return terminar(conn, t, worker, "requiere_usuario", MENSAJE_CELULAR)
+                          "Llenamos todo; tú solo tocas «Facturar»." if g else
+                          "Ábrelo desde la app; ahí están tus datos listos para copiar.", t["id"])
+    return terminar(conn, t, worker, "requiere_usuario", MENSAJE_CELULAR if g else MENSAJE_CELULAR_COPIAR)
+
+
+def verificacion_al_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, tipo: str):
+    """Una persona intentó la verificación en la pantalla del bot y el portal no la dio por buena: al navegador del
+    servidor le ponen fotos sin fin, aunque se contesten bien (La Mexicana, 30/dic/2026: 5 rondas en 44 segundos). En su
+    celular sí pasa: se le da el portal con sus datos, y los próximos tickets de ese comercio van directo ahí."""
+    d = t.get("datos") or {}
+    url = d.get("portal") or ((c or {}).get("variables") or {}).get("url")
+    if url and not str(url).startswith("http"):
+        url = f"https://{url}"
+    if c and c.get("clave"):
+        conn.execute("update comercios set modo = 'celular' where clave = %s and modo is distinct from 'manual'", (c["clave"],))
+    return pasar_a_celular(conn, t, worker, c, perfil, f"verificación ({tipo})", url)
 
 
 def bloqueo_de_firewall(t: dict, c: dict | None) -> tuple[str | None, str | None]:
@@ -476,6 +495,9 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
     return pedir
 
 
+TOQUES_SIN_PASAR = 20      # una verificación normal se pasa con menos de 10
+
+
 def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.0):
     """
     Verificación en vivo (cualquier captcha «humano»): el bot se pausa con el navegador abierto, sube cada segundo
@@ -509,9 +531,11 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
         avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {espera_max // 60} min).",
                "codigo")
         vp = page.viewport_size or {"width": 1280, "height": 800}
-        limite, inicio, n, vuelta = time.time() + espera_max, time.time(), 0, 0
+        limite, inicio, n, vuelta, toques = time.time() + espera_max, time.time(), 0, 0, 0
         try:
             while time.time() < limite:
+                if toques >= TOQUES_SIN_PASAR and time.time() - inicio > 90:
+                    break      # la persona ya contestó varias rondas y le siguen poniendo más: así no va a pasar
                 # Revisar si ya pasó cuesta (recorre los marcos): cada 3 vueltas, o justo después de un toque
                 if vuelta % 3 == 0:
                     nueva = V.detectar(page)
@@ -558,7 +582,9 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
                         except Exception as e:
                             print(f"[vivo] evento {ev.get('tipo')}: {e}", flush=True)
                             continue
+                        toques += ev.get("tipo") in ("clic", "arrastrar", "tecla")
                         if fin == "no_se_puede":
+                            resolver.no_paso = info["tipo"]
                             estado(estado="sin_resolver")
                             return False
                         if fin == "listo":
@@ -572,12 +598,15 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
                         vuelta = 0                  # y revisar enseguida si ya pasó
                         break
                     time.sleep(0.1)
+            if toques >= 5:      # sí lo intentó (abrir y no hacer nada no cuenta)
+                resolver.no_paso = info["tipo"]
             estado(estado="vencido")
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
             return False
         finally:
             conn.execute("update tickets set captcha_pedido = null, vivo_eventos = '[]'::jsonb where id = %s",
                          (t["id"],))
+    resolver.no_paso = None
     return resolver
 
 
@@ -955,6 +984,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                                 res.mensaje + " (estamos generando tu factura; te avisamos en cuanto esté lista)", captura)
             # Falta el código de seguridad ANTES de emitir: no se generó nada, aunque el ticket ya estuviera
             # autorizado de un intento anterior. Espera a que el usuario toque «Resolver código».
+            if res.estado == "requiere_usuario" and res.fase != "emitir" and vivo.no_paso:
+                return verificacion_al_celular(conn, t, worker, c, p, vivo.no_paso)
             if res.estado == "requiere_usuario" and res.fase != "emitir":
                 fila = conn.execute("select falta_codigo from tickets where id = %s", (t["id"],)).fetchone()
                 if "no coincidió 3 veces" in (res.mensaje or "") or (fila and fila["falta_codigo"]):
@@ -1065,7 +1096,7 @@ def reintento_por_falla_del_portal(conn, t, worker, res, captura):
         return reintento_por_ticket_reciente(conn, t, worker, res, captura)
     n = int((t["datos"] or {}).get("reintentos_portal") or 0)
     if n == 0 and FALLA_SUELTA.search(res.mensaje or "") and not (t["datos"] or {}).get("reintento_corto"):
-        conn.execute("update tickets set datos = datos || '{\"reintento_corto\": true}'::jsonb where id = %s", (t["id"],))
+        conn.execute("update tickets set datos = datos || '{\"reintento_corto\": {\"n\": 1}}'::jsonb where id = %s", (t["id"],))
         return terminar(conn, t, worker, "error", MENSAJE_EN_PROCESO, captura, reintentar_en=ESPERA_CORTA)
     if n >= len(ESPERAS_PORTAL):
         return None
@@ -1598,16 +1629,18 @@ def rescatar_sin_salida(conn) -> int:
         if not d.get("rescatado"):
             conn.execute("""update tickets set estado = 'en_cola', intentos = 0, proximo_intento = now(),
                               autorizado_en = null, mensaje = 'buscando en el portal del comercio',
-                              datos = datos || '{"rescatado": true}'::jsonb where id = %s""", (t["id"],))
+                              datos = datos || '{"rescatado": {"n": 1}}'::jsonb where id = %s""", (t["id"],))
         elif d.get("portal"):
             perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone() or {}
             p = {**perfil, "uso_cfdi": t["uso_cfdi"],
                  "correo": correo.direccion_recepcion(t["perfil_id"]) or perfil.get("correo")}
             url = d["portal"] if str(d["portal"]).startswith("http") else f"https://{d['portal']}"
+            receta = (conn.execute("select receta from comercios where clave = %s", (t.get("comercio_clave"),)).fetchone()
+                      or {}).get("receta")
             conn.execute("""update tickets set mensaje = %s,
                               datos = datos || jsonb_build_object('en_celular', %s::jsonb) where id = %s""",
                          (MENSAJE_A_MANO.format(comercio=d.get("comercio") or "Este comercio"),
-                          json.dumps({"portal": url, "guion": None, "copiar": celular.datos_para_copiar(d, p),
+                          json.dumps({"portal": url, "guion": None, "copiar": celular.datos_para_copiar(d, p, receta),
                                       "firewall": None}, ensure_ascii=False, default=str), t["id"]))
         else:
             conn.execute("update tickets set estado = 'manual', mensaje = %s where id = %s", (MENSAJE_EN_PROCESO, t["id"]))
@@ -1633,7 +1666,7 @@ def reintentar_con_receta_nueva(conn) -> int:
             continue
         conn.execute("""update tickets set comercio_clave = %s, estado = 'en_cola', intentos = 0, proximo_intento = now(),
                           autorizado_en = null, mensaje = 'reintentando con la corrección',
-                          datos = datos || jsonb_build_object('receta_nueva', %s::text) where id = %s""",
+                          datos = datos || jsonb_build_object('receta_nueva', jsonb_build_object('clave', %s::text)) where id = %s""",
                      (c["clave"], c["clave"], t["id"]))
         print(f"[receta nueva] {str(t['id'])[:8]}: se reintenta con {c['clave']}", flush=True)
         n += 1
