@@ -1373,15 +1373,21 @@ def exportar_local(t: dict, comercio: dict, xml: bytes, pdf: bytes | None) -> li
 def recuperar_xml(conn, almacen, worker: str) -> str | None:
     """Con la cola vacía: un ticket facturado sin XML en la app → se baja del portal, o se pide que lo reenvíen al
     buzón, con el bloque `recuperar` de su receta. No factura nada y el ticket sigue en «Facturado» todo el tiempo.
-    Dos intentos por ticket, con 6 h entre uno y otro."""
+    Dos intentos por ticket, con 6 h entre uno y otro. De una en una entre todos los trabajadores: la primera vez
+    (30/dic/2026) entraron los tres a Centro Santa Fe en el mismo segundo y el portal contestó «Security violation»."""
     saben = [r.stem for r in RECETAS.glob("*.yaml") if motor.cargar_receta(r).get("recuperar")]
-    t = conn.execute("""
+    with conn.transaction():   # el candado se suelta al terminar la transacción
+        if not conn.execute("select pg_try_advisory_xact_lock(hashtext('recuperar_xml')) si").fetchone()["si"]:
+            return None
+        t = conn.execute("""
         update tickets n set datos = n.datos || jsonb_build_object('recuperar_xml', now()::text,
                  'recuperar_n', coalesce((n.datos->>'recuperar_n')::int, 0) + 1)
           from (select t.id from tickets t join comercios c on c.clave = t.comercio_clave
                  where t.estado = 'facturado' and c.receta = any(%s) and t.actualizado > now() - interval '60 days'
                    and not exists (select 1 from facturas f where f.ticket_id = t.id
                                    and (f.xml_path is not null or f.creado > now() - interval '30 minutes'))
+                   and not exists (select 1 from tickets r where (r.datos->>'recuperar_xml')::timestamptz
+                                                                  > now() - interval '3 minutes')
                    and coalesce((t.datos->>'recuperar_n')::int, 0) < 2
                    and coalesce((t.datos->>'recuperar_xml')::timestamptz, 'epoch') < now() - interval '6 hours'
                  order by t.creado desc limit 1 for update of t skip locked) v
