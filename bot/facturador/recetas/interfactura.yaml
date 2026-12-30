@@ -24,12 +24,19 @@ pasos:
   - ir: "{url}?opc={marca}"
   - captcha: ["iframe[src*='recaptcha/api2/anchor']", "img[src*='captcha' i]"]
   - llenar:
-      "#rfc": "{perfil.rfc}"
-      "#ticket": "{ticket.folio}"
+      # 29/dic/2026: el portal ahora es Angular y RFC/Ticket ya no traen #rfc/#ticket; se ubican por placeholder.
+      "input[placeholder^='RFC']": "{perfil.rfc}"
+      "input[placeholder^='Ticket']": "{ticket.folio}"
       "#tienda": "{ticket.sucursal_codigo}"
       "#dtFecha": "{ticket.fecha|fecha_dmy}"
   - clic: "button[type=submit] >> visible=true"
   - esperar: 4
+  # 29/dic/2026 (Starbucks, ticket del mismo día): el portal responde con una alerta (.ajs-dialog, que no sale en el
+  # texto de la página): «Información aún no disponible, inténtalo más tarde. Por favor espere 30 minutos…».
+  # Se deja como falla pasajera para que el ticket se reintente solo en vez de quedar sin explicación.
+  - exigir_js:
+      codigo: "!/no disponible/i.test(Array.from(document.querySelectorAll('.ajs-dialog')).map(e => e.innerText).join(' '))"
+      mensaje: "Alsea: información aún no disponible para este ticket, inténtalo más tarde (el portal pide esperar 30 minutos)"
   - error_si_texto: ["[^.]*no (fue )?encontrad[oa][^.]*", "[^.]*ya (fue|ha sido) facturad[oa][^.]*",
                      "[^.]*no existe[^.]*", "[^.]*(?<!pago es )incorrect[oa][^.]*", "[^.]*fuera de (tiempo|plazo)[^.]*"]
   # 19/dic/2026: el pie fijo de la página dice «si tu forma de pago es incorrecta, da Clic Aquí»; no es un error
