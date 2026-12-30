@@ -126,7 +126,9 @@ def datos_para_copiar(datos: dict, perfil: dict, receta: str | None = None) -> l
                 continue      # ese dato no se leyó
     if propias:
         d = {**d, "folio": None}      # el portal no pide el folio completo: ya va como lo pide
-    filas = [["Folio", d.get("folio")], ["ID de tránsito", d.get("id_transito")], ["Entronque", d.get("entronque")],
+    # Sin saber qué número pide el portal, van todos los que trae el ticket (estacionamientos: folio, ticket y cobro)
+    otros = [] if propias else [["Ticket", d.get("ticket")], ["Cobro", d.get("cobro")]]
+    filas = [["Folio", d.get("folio")], *otros, ["ID de tránsito", d.get("id_transito")], ["Entronque", d.get("entronque")],
              ["Carril", d.get("carril")], ["Fecha", d.get("fecha")], ["Hora", d.get("hora")],
              ["Total", d.get("total")], ["RFC", perfil.get("rfc")], ["Nombre", perfil.get("nombre")],
              ["Código postal", perfil.get("cp")], ["Régimen", perfil.get("regimen")],

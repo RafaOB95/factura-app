@@ -757,9 +757,8 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         if (c and not c.get("receta_json") and not c["receta"] and usar_agente
                 and c["modo"] not in ("manual", "celular")):
             c = None   # registrado pero todavía sin receta: lo intenta el agente (y aprende), no se queda en manual
-        if c and not c.get("receta_json") and (c["modo"] == "manual" or not c["receta"]):
-            return terminar(conn, t, worker, "manual",
-                            c["nota"] or "este comercio no tiene facturación automática")
+        if sin_salida_automatica(c):
+            return terminar(conn, t, worker, "manual", c["nota"] or MENSAJE_SIN_AUTOMATICA)
         if not t["uso_cfdi"]:
             return terminar(conn, t, worker, "rechazado", "falta elegir el uso del CFDI para este ticket")
 
@@ -1190,6 +1189,30 @@ def receta_a_medias(ruta: Path) -> dict | None:
     except Exception:
         return None
     return r if any("pendiente" in p for p in [*(r.get("pasos") or []), *(r.get("emitir") or [])]) else None
+
+
+MENSAJE_SIN_AUTOMATICA = "este comercio no tiene facturación automática"
+
+
+def sin_salida_automatica(c: dict | None) -> bool:
+    """Comercio que nadie puede facturar por ahora. Los que se facturan desde el celular no necesitan receta (Patio Santa
+    Fe, 30/dic/2026: se quedaban aquí y el cliente nunca veía el portal ni sus datos)."""
+    return bool(c and not c.get("receta_json") and (c["modo"] == "manual" or (not c["receta"] and c["modo"] != "celular")))
+
+
+def rescatar_en_celular(conn) -> int:
+    """Tickets de comercios que ya se facturan desde el celular: los que se quedaron en revisión vuelven a la fila (pasan
+    por pasar_a_celular), y los que ya tienen su portal dejan de decir «estamos generando tu factura»."""
+    n = conn.execute("""update tickets t set estado = 'en_cola', intentos = 0, proximo_intento = now(),
+                          mensaje = 'preparando tus datos para el portal'
+                        from comercios c where c.clave = t.comercio_clave and c.modo = 'celular' and t.estado = 'manual'
+                          and t.mensaje = %s and coalesce(t.vence, current_date) >= current_date
+                          and not exists (select 1 from facturas f where f.ticket_id = t.id)""",
+                     (MENSAJE_SIN_AUTOMATICA,)).rowcount
+    n += conn.execute("""update tickets set mensaje = %s where estado = 'requiere_usuario' and datos ? 'en_celular'
+                           and mensaje = %s and datos->'en_celular'->>'portal' is not null""",
+                      (MENSAJE_CELULAR_COPIAR, MENSAJE_EN_PROCESO)).rowcount
+    return n
 
 
 def receta_de(comercio) -> bool:
@@ -1644,6 +1667,10 @@ def al_arrancar() -> None:
                 print(f"[inicio] comercio {viejo} unificado en {nuevo}", flush=True)
         except Exception as e:
             print(f"[inicio] catálogo: {e}", flush=True)
+        try:
+            rescatar_en_celular(conn)
+        except Exception as e:
+            print(f"[inicio] tickets para el celular: {e}", flush=True)
         try:
             marcar_generadas_anteriores(conn)
         except Exception as e:
