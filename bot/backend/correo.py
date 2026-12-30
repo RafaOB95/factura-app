@@ -111,6 +111,35 @@ def datos_factura(archivos: list[tuple[str, bytes]]) -> dict | None:
     return None
 
 
+def completar_factura(conn, almacen, fila: dict, archivos: list[tuple[str, bytes]]) -> bool:
+    """La factura ya estaba guardada pero le faltaba el XML (Walmart y Centro Santa Fe: el portal da el PDF y el XML
+    llega después por correo): se le agrega. Antes el correo se descartaba como «ya estaba guardada» (24/dic/2026).
+    El ticket no cambia de estado. True si se agregó."""
+    if fila.get("xml_path"):
+        return False
+    uuid = str(fila["uuid_sat"]).upper()
+    for nombre, b in archivos:
+        if not nombre.lower().endswith((".xml", ".zip")):
+            continue
+        try:
+            contenido = cfdi.extraer_xml(b)
+            c = cfdi.leer(contenido)
+        except Exception:
+            continue
+        if c.uuid.upper() != uuid:
+            continue
+        ruta = almacen.subir(f"facturas/{fila['user_id']}/{uuid}.xml", contenido, "application/xml")
+        conn.execute("""update facturas set xml_path = %s, serie = coalesce(serie, %s), folio = coalesce(folio, %s),
+                          emisor_rfc = %s, emisor_nombre = coalesce(%s, emisor_nombre), subtotal = %s, total = %s,
+                          fecha_emision = coalesce(%s::timestamptz, fecha_emision) where uuid_sat = %s and xml_path is null""",
+                     (ruta, c.serie, c.folio, c.emisor_rfc, c.emisor_nombre, c.subtotal, c.total, c.fecha or None,
+                      fila["uuid_sat"]))
+        # Al cliente se le mandó solo el PDF: enviar_pendientes le manda ahora los dos
+        conn.execute("update tickets set datos = datos - 'factura_enviada' where id = %s", (fila["ticket_id"],))
+        return True
+    return False
+
+
 def elegir_ticket(f: dict, candidatos: list[dict], rfc_perfil: str) -> dict | None:
     """El ticket del perfil (sin factura guardada) que corresponde: mismo total y, si se sabe, mismo emisor.
     Solo si hay UNO; con dos o más iguales no se adivina."""
@@ -208,8 +237,12 @@ def revisar(conn, almacen, log=print) -> int:
             f = datos_factura(archivos)
             if not f:
                 continue
-            if conn.execute("select 1 from facturas where uuid_sat = %s", (f["uuid"],)).fetchone():
-                _bitacora(conn, msg, f"factura {f['uuid'][:8]} ya estaba guardada")
+            guardada = conn.execute("select ticket_id, user_id, uuid_sat, xml_path from facturas where uuid_sat = %s",
+                                    (f["uuid"],)).fetchone()
+            if guardada:
+                agregado = completar_factura(conn, almacen, guardada, archivos)
+                _bitacora(conn, msg, f"factura {f['uuid'][:8]} " + ("ya estaba guardada; se le agregó el XML" if agregado
+                                                                   else "ya estaba guardada"))
                 continue
             p = por_rfc.get((f.get("receptor") or "").upper()) or next(
                 (q for r, q in por_rfc.items() if r and r in f.get("texto", "")), None)

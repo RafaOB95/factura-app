@@ -1184,6 +1184,9 @@ def guardar_factura(conn, almacen, t, worker, perfil, comercio, res) -> str:
             c = cfdi.leer(contenido)
         except Exception as e:   # el portal dio otra cosa en lugar del XML
             print(f"[{worker}] XML no válido ({type(e).__name__}): se usa el PDF", flush=True)
+            conn.execute("insert into avisos (comercio_clave, ticket_id, mensaje) values (%s, %s, %s)",
+                         ((comercio or {}).get("clave"), t["id"], f"el portal no dio el XML ({type(e).__name__}): "
+                          + " | ".join(b for b in res.bitacora if "XML" in b)[:600]))
             c = contenido = None
     if c is None:
         if pdf:
@@ -1367,9 +1370,53 @@ def exportar_local(t: dict, comercio: dict, xml: bytes, pdf: bytes | None) -> li
 
 # --------------------------------------------------------------------------- bucle
 
+def recuperar_xml(conn, almacen, worker: str) -> str | None:
+    """Con la cola vacía: un ticket facturado sin XML en la app → se baja del portal, o se pide que lo reenvíen al
+    buzón, con el bloque `recuperar` de su receta. No factura nada y el ticket sigue en «Facturado» todo el tiempo.
+    Dos intentos por ticket, con 6 h entre uno y otro."""
+    saben = [r.stem for r in RECETAS.glob("*.yaml") if motor.cargar_receta(r).get("recuperar")]
+    t = conn.execute("""
+        update tickets n set datos = n.datos || jsonb_build_object('recuperar_xml', now()::text,
+                 'recuperar_n', coalesce((n.datos->>'recuperar_n')::int, 0) + 1)
+          from (select t.id from tickets t join comercios c on c.clave = t.comercio_clave
+                 where t.estado = 'facturado' and c.receta = any(%s) and t.actualizado > now() - interval '60 days'
+                   and not exists (select 1 from facturas f where f.ticket_id = t.id
+                                   and (f.xml_path is not null or f.creado > now() - interval '30 minutes'))
+                   and coalesce((t.datos->>'recuperar_n')::int, 0) < 2
+                   and coalesce((t.datos->>'recuperar_xml')::timestamptz, 'epoch') < now() - interval '6 hours'
+                 order by t.creado desc limit 1 for update of t skip locked) v
+         where n.id = v.id returning n.*""", (saben,)).fetchone()
+    if not t:
+        return None
+    c = conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
+    perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
+    p = {**perfil, "uso_cfdi": t["uso_cfdi"], "correo": correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")}
+    with tempfile.TemporaryDirectory() as tmp:
+        res = motor.recuperar(motor.cargar_receta(RECETAS / f"{c['receta']}.yaml"), dict(t["datos"]), p,
+                              salida=Path(tmp), variables=c["variables"])
+        archivos = [(Path(a).name, Path(a).read_bytes()) for a in res.archivos]
+    fila = conn.execute("select ticket_id, user_id, uuid_sat, xml_path from facturas where ticket_id = %s",
+                        (t["id"],)).fetchone()
+    if res.estado != "recuperado":
+        diagnosticar(conn, t, c, res, "recuperar")
+        r = f"no se pudo: {res.mensaje[:120]}"
+    elif not archivos:
+        r = "pedido al buzón"
+    elif fila:
+        r = "XML agregado" if correo.completar_factura(conn, almacen, fila, archivos) else "el portal no dio el XML"
+        if r != "XML agregado":
+            diagnosticar(conn, t, c, res, "recuperar")
+    else:
+        correo._registrar(conn, almacen, t, archivos, f"recuperar-{t['id']}")
+        r = "factura recuperada"
+    print(f"[{worker}] recuperar XML de {str(t['id'])[:8]}: {r}", flush=True)
+    return r
+
+
 def ciclo(pausa: float, una_vez: bool = False) -> None:
     worker = f"{socket.gethostname()}-{os.getpid()}"
     almacen = desde_entorno()
+    proxima_recuperacion = time.time() + 60
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
         while True:
             r = procesar_uno(conn, almacen, worker)
@@ -1379,6 +1426,12 @@ def ciclo(pausa: float, una_vez: bool = False) -> None:
             if una_vez:
                 break
             conn.execute("select marcar_vencidos()")
+            if time.time() >= proxima_recuperacion:   # no hay tickets esperando: facturas a las que les falta el XML
+                proxima_recuperacion = time.time() + 300
+                try:
+                    recuperar_xml(conn, almacen, worker)
+                except Exception as e:
+                    print(f"[{worker}] recuperar XML: {type(e).__name__}: {str(e)[:200]}", flush=True)
             time.sleep(pausa)
 
 

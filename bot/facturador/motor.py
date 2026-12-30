@@ -1072,6 +1072,8 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
                 with page.expect_download(timeout=60_000) as d:
                     el.click()
                 d.value.save_as(destino)
+            if destino.suffix.lower() == ".xml" and modo in ("clic", "enlace"):
+                _insistir_xml(page, spec, modo, destino, res)
             res.archivos.append(str(destino))
 
     elif accion == "si_ya_facturado":
@@ -1316,6 +1318,33 @@ def _bajar_de_ventana(nueva, destino: Path) -> bool:
             pass
 
 
+def _es_cfdi(cuerpo: bytes) -> bool:
+    return cuerpo[:2] == b"PK" or b"Comprobante" in cuerpo
+
+
+def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resultado, esperas=(4, 8)) -> None:
+    """Recién emitida la factura, el portal a veces entrega otra cosa en lugar del XML (Centro Santa Fe: 4 de 5 se
+    quedaron solo con PDF, dic/2026). Se vuelve a pedir y queda anotado qué dio. Nunca lanza error: ya se emitió."""
+    for espera in esperas:
+        cuerpo = destino.read_bytes()
+        if _es_cfdi(cuerpo):
+            return
+        res.bitacora.append(f"el portal no dio el XML ({len(cuerpo)} bytes, inicio={cuerpo[:60]!r}); se pide otra vez")
+        time.sleep(espera)
+        try:
+            el = localizar(page, spec["selector"])
+            if modo == "enlace":
+                r = page.request.get(_url_abs(page, el.get_attribute("href")))
+                if r.ok:
+                    destino.write_bytes(r.body())
+            else:
+                with page.expect_download(timeout=30_000) as d:
+                    el.click()
+                d.value.save_as(destino)
+        except Exception as e:
+            res.bitacora.append(f"no se pudo volver a pedir el XML: {type(e).__name__}")
+
+
 def _url_abs(page: Page, href: str) -> str:
     return page.evaluate("h => new URL(h, location.href).href", href)
 
@@ -1444,6 +1473,37 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
                     res.captura = str(cap)
                 except Exception:
                     pass
+            nav.close()
+    return res
+
+
+def recuperar(receta: dict, ticket: dict, perfil: dict, *, salida: Path, variables: dict | None = None,
+              headless: bool = True) -> Resultado:
+    """Baja (o pide que reenvíen al correo) una factura que YA se emitió, con el bloque `recuperar` de la receta.
+    Nunca corre `pasos` ni `emitir`: no puede generar otra factura."""
+    salida.mkdir(parents=True, exist_ok=True)
+    res = Resultado(estado="error", receta=receta.get("nombre", "receta"))
+    if not receta.get("recuperar"):
+        res.estado, res.mensaje = "incompleta", "la receta no sabe recuperar facturas"
+        return res
+    ctx = {"ticket": ticket, "perfil": separar_nombre(perfil), **receta.get("variables", {}),
+           **variables_del_ticket(variables, ticket), "hoy": datetime.now().strftime("%Y-%m-%d"), "_timeout_carga": 60}
+    with sync_playwright() as p:
+        nav = p.chromium.launch(headless=headless)
+        page = nav.new_context(accept_downloads=True, locale="es-MX").new_page()
+        page.set_default_timeout(20_000)
+        escuchar_dialogos(page, ctx)
+        try:
+            for paso in receta["recuperar"]:
+                ejecutar_paso(page, paso, ctx, res, salida)
+            res.estado, res.mensaje = "recuperado", "listo"
+        except Exception as e:
+            res.estado, res.mensaje = "error", f"{type(e).__name__}: {str(e).splitlines()[0][:200] if str(e) else ''}"
+            try:
+                res.datos["texto_pagina"], res.datos["url_final"] = texto_pagina(page)[:3000], page.url
+            except Exception:
+                pass
+        finally:
             nav.close()
     return res
 
