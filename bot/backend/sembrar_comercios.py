@@ -30,6 +30,7 @@ PLAZOS = {
     "chedraui": {"tipo": "mes", "n": 10},
     "sanborns": {"tipo": "dias", "n": 7},
     "gasolineras_shell_mobil_pemex_bp": {"tipo": "dias", "n": 3},
+    "six_flags": {"tipo": "mes"},      # "el último día natural del mes en curso" (lo dice el portal)
 }
 
 NOMBRES = {
@@ -115,7 +116,7 @@ def sincronizar(conn) -> int:
 # Plataformas que facturan para MUCHOS comercios con el mismo sitio: ahí el dominio no identifica al comercio
 # (solo el RFC). Se usan para no juntar dos negocios distintos.
 PLATAFORMAS_COMPARTIDAS = ("parrot.rest", "arkios.tax", "interfactura.com", "emite.mx", "cfdinova.com.mx",
-                           "facturasdeprisa.com", "efectifactura.com")
+                           "facturasdeprisa.com", "efectifactura.com", "edicomgroup.com")
 _SOCIEDAD = re.compile(r"\b(s\.?\s?a\.?\s?p?\.?\s?i?\.?\s?(de)?\s?c\.?\s?v\.?|s\.?\s?de\s?r\.?\s?l\.?(\s?de\s?c\.?\s?v\.?)?"
                        r"|s\.?\s?c\.?)(?=\s|$)")
 

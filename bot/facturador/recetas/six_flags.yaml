@@ -1,0 +1,46 @@
+# Six Flags México — portal Edicom (webportal.edicomgroup.com/customers/sixflags), pantalla 1 vista el 30/dic/2026.
+# OJO con la dirección: del ticket se leyó «webportal01…», que no abre; la buena es «webportal», sin dígitos.
+# Pantalla 1: «Número de ticket» (el largo, abajo del link) y «Fecha ticket». El portal avisa que hay que esperar 24 h
+# desde la compra y que el límite es el último día del mes. Las pantallas 2 y 3 son las de la plataforma de Edicom,
+# iguales a american_eagle.yaml (verificada); falta confirmarlas con el primer ticket de Six Flags.
+nombre: six_flags
+estado: borrador
+# La pantalla «Verifique» de Edicom no muestra importes: el portal localiza el ticket por su número y su fecha.
+total_por_ticket: true
+variables:
+  base: https://webportal.edicomgroup.com/customers/sixflags
+
+pasos:
+  - ir: "{base}/search.htm"
+  - clic: "texto=Comenzar"
+  - llenar:
+      "label=Número de ticket": "{ticket.folio|sin_espacios}"
+      "label=Fecha ticket": "{ticket.fecha}"
+  - marcar: "input[type=checkbox]"
+  - clic: "texto=Validar"
+  # Verificado 2026-12-23: el portal muestra «No encontrado» (con N mayúscula).
+  - esperar_texto: ["Encontrado", "No encontrado", "no encontrado", "No se ha encontrado"]
+  - error_si_texto: ["[Nn]o (se ha )?encontrado[^.]*", "ya ha sido facturado[^.]*"]
+  - clic: "texto=Siguiente"
+  - llenar:
+      "#rfc": "{perfil.rfc}"
+      "#razonsocial": "{perfil.nombre}"
+      "#cp": "{perfil.cp}"
+  - llenar: {"#email": "{perfil.correo}"}
+    si: perfil.correo
+  - seleccionar:
+      "#pais": "MÉXICO"
+      "#regimenFiscal": "{perfil.regimen}"
+      "#cfdiUse": "{perfil.uso_cfdi}"
+  - error_si_texto: ["El [A-Za-zó ]+ no es válido para el RFC[^.]*"]
+  - clic: "texto=Siguiente"
+  - esperar_texto: "Verifique que los siguientes datos"
+  - verificar_texto: "{perfil.rfc}"
+
+emitir:
+  - clic: "texto=Siguiente"
+  - esperar_texto: {textos: ["Finalizado con éxito", "error"], segundos: 120}
+  - error_si_texto: ["error[^.]*"]
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml.zip": {selector: "texto=Descargar fuente", modo: clic}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "texto=Descargar PDF", modo: clic}
