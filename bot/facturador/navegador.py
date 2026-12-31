@@ -10,7 +10,8 @@ Se usa en dos casos, y solo si hay `BROWSERLESS_TOKEN`:
 - la receta dice `usa_browserless: true`;
 - sale una verificación que contesta una persona («no soy un robot», elegir imágenes…) y ella está en la app: el portal se
   vuelve a abrir allá y la contesta en esa pantalla (motor.con_cambio_de_navegador). Pedido del dueño, 31/dic/2026.
-  Necesita un plan con sesiones de 5 minutos o más: en las de 2 (gratis) no alcanza a contestar y emitir.
+  Con el plan gratis (sesiones de 2 minutos) solo entra si la receta ya está completa: con la IA no alcanza. Si el tiempo
+  no da para contestar y emitir, la verificación le sale otra vez en el navegador del servidor.
 No aplica a la verificación invisible ni a los bloqueos del portal: ahí no hay nada que una persona pueda contestar.
 
 Variables (en /etc/factura.env):
@@ -28,8 +29,8 @@ from urllib.parse import quote
 
 # Con menos que esto la sesión se puede cortar justo al emitir: la factura quedaría hecha y el bot sin saberlo.
 SEGUNDOS_PARA_EMITIR = 300
-# Lo que debe quedarle a la sesión para dar el clic de emitir y bajar los archivos
-RESERVA = 90
+# Menos que esto no alcanza ni para ver la verificación
+MINIMO_PARA_CONTESTAR = 15
 
 
 def _segundos() -> int:
@@ -66,9 +67,14 @@ def toca_remoto(receta: dict, emitir: bool) -> bool:
     return not emitir or _segundos() >= SEGUNDOS_PARA_EMITIR
 
 
-def cambio_listo() -> bool:
-    """¿Se puede pasar una verificación a Browserless? (llave puesta y sesión que alcance para contestar y emitir)"""
-    return disponible() and _segundos() >= SEGUNDOS_PARA_EMITIR
+def reserva() -> int:
+    """Lo que debe quedarle a la sesión para dar el clic de emitir y bajar los archivos."""
+    return min(90, max(30, int(_segundos() * 0.3)))
+
+
+def cambio_listo(con_ia: bool = False) -> bool:
+    """¿Se puede pasar una verificación a Browserless? La IA tarda minutos en llenar un portal: pide una sesión larga."""
+    return disponible() and _segundos() >= (SEGUNDOS_PARA_EMITIR if con_ia else 100)
 
 
 def restante(nav) -> float:
@@ -76,10 +82,10 @@ def restante(nav) -> float:
     return getattr(nav, "_vence", float("inf")) - time.time()
 
 
-def poner_limite(nav, persona) -> None:
+def poner_limite(nav, persona, guardar: int | None = None) -> None:
     """Hasta cuándo puede contestar la persona sin que la sesión se acabe antes de emitir."""
     if persona:
-        persona.hasta = time.time() + restante(nav) - RESERVA
+        persona.hasta = time.time() + restante(nav) - (reserva() if guardar is None else guardar)
 
 
 def se_corto(nav) -> bool:

@@ -145,10 +145,45 @@ def test_si_se_corta_a_media_espera_no_se_toma_por_rechazo_del_portal(portal, br
 
 
 def test_sin_tiempo_para_emitir_no_emite_alla(portal, browserless, tmp_path, monkeypatch):
-    monkeypatch.setattr(navegador, "RESERVA", 10_000)
+    monkeypatch.setattr(navegador, "reserva", lambda: 10_000)
+    monkeypatch.setattr(navegador, "MINIMO_PARA_CONTESTAR", -1e9)
     f = persona("si_sale")
     assert corre(portal, f, tmp_path, monkeypatch).estado == "emitido"
     assert f.donde == ["browserless", "servidor"] and portal.emitidas() == 1
+
+
+def test_plan_gratis(portal, browserless, tmp_path, monkeypatch):
+    monkeypatch.delenv("BROWSERLESS_SEGUNDOS")          # sesiones de 2 minutos
+    f = persona("si_sale")
+    assert corre(portal, f, tmp_path, monkeypatch).estado == "emitido"
+    assert f.donde == ["browserless"] and portal.emitidas() == 1
+
+
+def test_si_no_alcanza_a_contestar_le_sale_en_el_servidor(portal, browserless, tmp_path, monkeypatch):
+    monkeypatch.delenv("BROWSERLESS_SEGUNDOS")
+    monkeypatch.setattr(navegador, "reserva", lambda: 110)          # 10 s para llegar y contestar
+    monkeypatch.setattr(navegador, "MINIMO_PARA_CONTESTAR", 1)
+    f = persona("si_sale")
+
+    def lenta(page, info):
+        if navegador.restante(page.context.browser) < 1e6:
+            f.donde.append("browserless")
+            time.sleep(max(0, lenta.hasta - time.time()) + 0.1)      # se le fue el tiempo
+            return False
+        return f(page, info)
+    lenta.cambio, lenta.hasta, lenta.al_remoto = "si_sale", float("inf"), lambda: None
+    assert corre(portal, lenta, tmp_path, monkeypatch).estado == "emitido"
+    assert f.donde == ["browserless", "servidor"] and portal.emitidas() == 1
+
+
+def test_emitiendo_alla_nunca_vuelve_a_empezar(portal, browserless, tmp_path, monkeypatch):
+    """La verificación sale después de «Facturar» y se acaba el tiempo: a revisión, jamás otra vuelta (serían 2 facturas)."""
+    def lenta(page, info):
+        lenta.hasta = time.time() - 1
+        return False
+    lenta.cambio, lenta.hasta, lenta.al_remoto = "ya", float("inf"), lambda: None
+    res = corre(portal, lenta, tmp_path, monkeypatch, tarde=True)
+    assert res.estado == "requiere_usuario" and res.fase == "emitir" and portal.entradas() == 1
 
 
 def test_el_agente_tambien_cambia_y_no_empieza_a_ciegas(portal, browserless, tmp_path, monkeypatch):
@@ -176,9 +211,12 @@ def test_el_agente_tambien_cambia_y_no_empieza_a_ciegas(portal, browserless, tmp
 def test_solo_con_plan_que_alcance(monkeypatch):
     monkeypatch.delenv("BROWSERLESS_SEGUNDOS", raising=False)
     monkeypatch.setenv("BROWSERLESS_TOKEN", "x")
-    assert not navegador.cambio_listo()          # gratis: sesiones de 2 minutos
+    # Gratis, sesiones de 2 minutos: con receta completa sí; con la IA no alcanza
+    assert navegador.cambio_listo() and not navegador.cambio_listo(con_ia=True) and navegador.reserva() == 36
     monkeypatch.setenv("BROWSERLESS_SEGUNDOS", "900")
-    assert navegador.cambio_listo()
+    assert navegador.cambio_listo(con_ia=True) and navegador.reserva() == 90
+    monkeypatch.delenv("BROWSERLESS_TOKEN")
+    assert not navegador.cambio_listo()
 
 
 def test_los_bloqueos_del_portal_no_cambian_de_navegador(monkeypatch):
