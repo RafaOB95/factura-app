@@ -110,14 +110,19 @@ MENSAJE_CELULAR = ("Este portal solo deja facturar desde tu celular. Toca «Fact
                    "llenamos todo y tú solo confirmas.")
 
 
+MENSAJE_CELULAR_O_ESPERA = ("El portal no nos dejó pasar esta vez; lo volvemos a intentar solos. Si tienes prisa, toca "
+                            "«Abrir el portal» y copia los datos de abajo.")
+
+
 MENSAJE_CELULAR_COPIAR = ("Este portal solo deja facturar desde tu celular. Toca «Abrir el portal» y copia los datos de "
                           "abajo; la factura te llega a tu correo y la guardamos aquí.")
 
 
 def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, firewall: str | None = None,
-                    portal: str | None = None) -> str:
+                    portal: str | None = None, reintentar_en: int | None = None) -> str:
     """El portal bloquea bots (firewall de ellos): no se intenta saltar. El ticket pasa al cliente, que lo factura
-    desde la app con el portal abierto en su celular (facturador/celular.py). Si hay guion, la app llena todo sola."""
+    desde la app con el portal abierto en su celular (facturador/celular.py). Si hay guion, la app llena todo sola.
+    Con `reintentar_en` el botón queda a la mano pero el bot lo vuelve a intentar solo a los tantos segundos."""
     from facturador import celular
     d = t.get("datos") or {}
     receta = (c or {}).get("receta")
@@ -135,6 +140,8 @@ def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, fi
                  (json.dumps({"en_celular": en_celular}, ensure_ascii=False, default=str), t["id"]))
     t = {**t, "datos": {**d, "en_celular": en_celular}}
     nombre = d.get("comercio") or (c or {}).get("nombre") or "Tu ticket"
+    if reintentar_en:
+        return terminar(conn, t, worker, "error", MENSAJE_CELULAR_O_ESPERA, reintentar_en=reintentar_en)
     avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre}: factúralo desde tu celular",
                           "Llenamos todo; tú solo tocas «Facturar»." if g else
                           "Ábrelo desde la app; ahí están tus datos listos para copiar.", t["id"])
@@ -152,6 +159,11 @@ def captcha_invisible_rechazado(res, c: dict | None) -> bool:
             and bool(CAPTCHA_NO_VALIDADO.search(res.datos.get("texto_pagina") or "")))
 
 
+# El portal contesta «intenta de nuevo» y a veces sí valida al servidor (Costco lo dejó pasar el 17/dic y no el 30): se
+# vuelve a intentar pocas veces y espaciado, siempre igual, sin tratar de engañar a la verificación
+ESPERAS_CAPTCHA = [1800, 2 * 3600, 6 * 3600, 6 * 3600]
+
+
 def verificacion_al_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, tipo: str, fijo: bool = True):
     """Una persona intentó la verificación en la pantalla del bot y el portal no la dio por buena: al navegador del
     servidor le ponen fotos sin fin, aunque se contesten bien (La Mexicana, 30/dic/2026: 5 rondas en 44 segundos). En su
@@ -163,7 +175,14 @@ def verificacion_al_celular(conn, t: dict, worker: str, c: dict | None, perfil: 
         url = f"https://{url}"
     if fijo and c and c.get("clave"):
         conn.execute("update comercios set modo = 'celular' where clave = %s and modo is distinct from 'manual'", (c["clave"],))
-    return pasar_a_celular(conn, t, worker, c, perfil, f"verificación ({tipo})", url)
+    n = int((d.get("reintentos_captcha") or {}).get("n") or 0)
+    if fijo or n >= len(ESPERAS_CAPTCHA):
+        return pasar_a_celular(conn, t, worker, c, perfil, f"verificación ({tipo})", url)
+    # Como objeto: la app instalada muestra los datos sueltos que no conoce
+    # `intentos` no cuenta esta vuelta: con 5 la fila ya no vuelve a tomar el ticket y los reintentos no llegarían
+    conn.execute("update tickets set intentos = greatest(intentos - 1, 0), datos = datos || "
+                 "jsonb_build_object('reintentos_captcha', jsonb_build_object('n', %s::int)) where id = %s", (n + 1, t["id"]))
+    return pasar_a_celular(conn, t, worker, c, perfil, f"verificación ({tipo})", url, reintentar_en=ESPERAS_CAPTCHA[n])
 
 
 def bloqueo_de_firewall(t: dict, c: dict | None) -> tuple[str | None, str | None]:
@@ -782,17 +801,17 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         # En los portales va la dirección de recepción de la app: la factura llega al buzón, se guarda y se le
         # reenvía al cliente a su correo real (backend/correo.py)
         p["correo"] = correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")
+        folio = motor.folio_del_patron(receta_completa(c, recetas), t["datos"] or {})
+        if folio and folio != str(t["datos"].get("folio") or ""):
+            t["datos"] = {**t["datos"], "folio": folio}
+            conn.execute("update tickets set datos = datos || jsonb_build_object('folio', %s::text) where id = %s",
+                         (folio, t["id"]))
         if (t["datos"] or {}).get("generada"):
             # El portal ya confirmó la factura en un intento anterior: solo se baja, nunca se vuelve a emitir
             return bajar_generada(conn, almacen, t, worker, perfil, p, c, recetas, headless)
         if c and c.get("modo") == "celular":
             # Portal con firewall anti-bots comprobado: se factura desde el celular del cliente
             return pasar_a_celular(conn, t, worker, c, p)
-        folio = motor.folio_del_patron(receta_completa(c, recetas), t["datos"] or {})
-        if folio and folio != str(t["datos"].get("folio") or ""):
-            t["datos"] = {**t["datos"], "folio": folio}
-            conn.execute("update tickets set datos = datos || jsonb_build_object('folio', %s::text) where id = %s",
-                         (folio, t["id"]))
         aprendida = (c or {}).get("receta_json")
         # Receta escrita a medias: la lleva el agente desde el principio. Si se corría hasta donde llega, el portal
         # volvía a pedir la verificación al entrar el agente (y con «No soy un robot» ni siquiera llegaba)
@@ -1167,8 +1186,10 @@ def reintento_por_ticket_reciente(conn, t, worker, res, captura):
     if n >= (MAX_URGENTES if urgente else len(ESPERAS_RECIENTE)):
         return None
     espera = ESPERA_URGENTE if urgente else ESPERAS_RECIENTE[n]
-    conn.execute("update tickets set datos = datos || jsonb_build_object('reintentos_recientes', %s::int) where id = %s",
-                 (n + 1, t["id"]))
+    # Sin contar la vuelta en `intentos`: la fila deja de tomar los tickets con 5 (Six Flags se habría quedado a las 4 a. m.
+    # de su último día, 30/dic/2026)
+    conn.execute("update tickets set intentos = greatest(intentos - 1, 0), datos = datos || "
+                 "jsonb_build_object('reintentos_recientes', %s::int) where id = %s", (n + 1, t["id"]))
     comercio = (t["datos"] or {}).get("comercio") or "El comercio"
     return terminar(conn, t, worker, "error",
                     f"{comercio} todavía no tiene tu ticket en su sistema (suele tardar un día); lo volvemos a "
@@ -1643,9 +1664,10 @@ def recuperar_xml(conn, almacen, worker: str) -> str | None:
     c = conn.execute("select * from comercios where clave = %s", (t["comercio_clave"],)).fetchone()
     perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
     p = {**perfil, "uso_cfdi": t["uso_cfdi"], "correo": correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")}
+    receta = motor.cargar_receta(RECETAS / f"{c['receta']}.yaml")
+    datos = {**t["datos"], "folio": motor.folio_del_patron(receta, t["datos"]) or t["datos"].get("folio")}
     with tempfile.TemporaryDirectory() as tmp:
-        res = motor.recuperar(motor.cargar_receta(RECETAS / f"{c['receta']}.yaml"), dict(t["datos"]), p,
-                              salida=Path(tmp), variables=c["variables"])
+        res = motor.recuperar(receta, datos, p, salida=Path(tmp), variables=c["variables"])
         archivos = [(Path(a).name, Path(a).read_bytes()) for a in res.archivos]
     fila = conn.execute("select ticket_id, user_id, uuid_sat, xml_path from facturas where ticket_id = %s",
                         (t["id"],)).fetchone()

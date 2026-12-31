@@ -82,15 +82,47 @@ def test_captcha_invisible_rechazado():
     assert not si(_res("Los datos no corresponden"), None) and not si(_res(None), None)
 
 
-@pytest.mark.parametrize("fijo,cambia", [(False, False), (True, True)])
-def test_pasa_al_celular_sin_fijar_el_comercio(monkeypatch, fijo, cambia):
-    hecho = []
-    monkeypatch.setattr(worker, "pasar_a_celular", lambda conn, t, w, c, p, fw, url: hecho.append((fw, url)) or "requiere_usuario")
-    conn = type("C", (), {"execute": lambda self, sql, p=(): hecho.append(sql)})()
-    t = {"id": 1, "datos": {"portal": "www3.costco.com.mx/facturacion"}}
-    assert worker.verificacion_al_celular(conn, t, "w", {"clave": "costco"}, {}, "x", fijo=fijo) == "requiere_usuario"
-    assert hecho[-1] == ("verificación (x)", "https://www3.costco.com.mx/facturacion")
-    assert any("modo = 'celular'" in str(h) for h in hecho) is cambia
+class Conn:
+    def __init__(self): self.sql = []
+
+    def execute(self, sql, p=()):
+        self.sql.append((sql, p))
+        return self
+
+
+@pytest.fixture
+def al_celular(monkeypatch):
+    """Corre verificacion_al_celular de verdad hasta `terminar`; devuelve (estado, espera, avisos, conn)."""
+    def correr(fijo, n=0):
+        avisos, fin, conn = [], [], Conn()
+        monkeypatch.setattr(worker.avisos, "avisar_usuario", lambda *a, **k: avisos.append(a))
+        monkeypatch.setattr(worker, "terminar", lambda conn, t, w, estado, m=None, cap=None, reintentar_en=None:
+                            fin.append((estado, reintentar_en)) or estado)
+        d = {"portal": "www3.costco.com.mx/facturacion", "folio": NUMERO, "total": 310}
+        if n:
+            d["reintentos_captcha"] = {"n": n}
+        worker.verificacion_al_celular(conn, {"id": 1, "datos": d}, "w", {"clave": "costco", "receta": "costco"}, {}, "x", fijo=fijo)
+        return (*fin[0], avisos, conn)
+    return correr
+
+
+def test_se_reintenta_solo_con_el_boton_a_la_mano(al_celular):
+    estado, espera, avisos, conn = al_celular(False)
+    assert (estado, espera) == ("error", worker.ESPERAS_CAPTCHA[0]) and not avisos
+    assert any("en_celular" in str(p) and "https://www3.costco.com.mx/facturacion" in str(p) for _, p in conn.sql)
+    assert not any("modo = 'celular'" in q for q, _ in conn.sql)            # el siguiente ticket se intenta solo
+    # la fila no vuelve a tomar un ticket con 5 intentos: estas vueltas no cuentan
+    assert any("intentos = greatest(intentos - 1, 0)" in q and "reintentos_captcha" in q for q, _ in conn.sql)
+
+
+def test_despues_de_cuatro_reintentos_se_le_pide_a_la_persona(al_celular):
+    estado, espera, avisos, _ = al_celular(False, n=len(worker.ESPERAS_CAPTCHA))
+    assert (estado, espera) == ("requiere_usuario", None) and len(avisos) == 1
+
+
+def test_si_una_persona_ya_lo_intento_no_se_insiste(al_celular):
+    estado, _, avisos, conn = al_celular(True)
+    assert estado == "requiere_usuario" and avisos and any("modo = 'celular'" in q for q, _ in conn.sql)
 
 
 def test_datos_para_copiar_como_los_pide_el_portal():

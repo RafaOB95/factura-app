@@ -29,3 +29,4 @@ pasos:
   # contestó "no corresponden"): ajustar con la siguiente factura real.
   - descargar_auto: {}
   - pendiente: "faltan los pasos después de Continuar (pantalla de datos fiscales y emitir)"
+emitir: []
