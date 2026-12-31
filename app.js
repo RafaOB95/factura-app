@@ -765,7 +765,8 @@ function cajaCelular(t) {
   const filas = (ec.copiar || []).map(([k, v]) =>
     `<dt>${esc(k)}</dt><dd><button class="btn chico" data-copiar="${esc(v)}">${esc(v)}</button></dd>`).join("");
   return `<div class="caja aviso"><p><b>Este portal solo deja facturar desde tu celular.</b></p>
-    <p class="mini">${auto ? "Lo abrimos aquí y llenamos todo por ti. Tú revisas y tocas «Facturar»."
+    <p class="mini">${auto && ec.guion.parcial ? "Lo abrimos aquí y llenamos la primera pantalla. Tú tocas el botón y completas lo que siga."
+      : auto ? "Lo abrimos aquí y llenamos todo por ti. Tú revisas y tocas «Facturar»."
       : esNativa() && window.cordova?.InAppBrowser
         ? "Se abre aquí mismo. Si pide «No soy un robot», márcalo tú. Para llenar: toca un campo y luego el dato en la barra de abajo."
         : "Ábrelo y captura estos datos (toca uno para copiarlo)."}</p>
@@ -887,6 +888,7 @@ function llenadorPortal(G, desde) {
     if (p.accion === "alto") {
       const b = boton(p.texto, p.dentro, p.ultimo); if (!b) return false;
       b.scrollIntoView({ block: "center" });
+      b.addEventListener("click", () => document.getElementById("__fxAviso")?.remove());   // ya no tape lo que sigue
       b.style.outline = "4px solid #f59e0b"; b.style.outlineOffset = "3px"; b.style.boxShadow = "0 0 0 10px #f59e0b55";
       aviso("Ya llenamos todo. Revisa los datos y toca «" + p.texto + "».");
       return true;
@@ -902,7 +904,7 @@ function llenadorPortal(G, desde) {
   }
   (async () => {
     try {
-      aviso("Llenando el portal por ti… no toques nada todavía.");
+      if (G.pasos.slice(fx.i).some(p => p.accion !== "alto")) aviso("Llenando el portal por ti… no toques nada todavía.");
       for (; fx.i < G.pasos.length; fx.i++) {
         const p = G.pasos[fx.i], hasta = Date.now() + (p.espera || 15) * 1000;
         let hecho = false;
@@ -912,6 +914,8 @@ function llenadorPortal(G, desde) {
           if (!hecho) { e = errorNuevo(); if (e) break; await pausa(400); }
         }
         if (e) { fx.estado = "error_portal"; fx.msg = e; aviso("El portal dice: «" + e + "». Revisa los datos."); vigilar(); return; }
+        // Guion parcial, en una pantalla que todavía no conocemos: la completa la persona
+        if (!hecho && G.parcial && p.accion === "alto") { fx.estado = "listo_para_facturar"; vigilar(); return; }
         if (!hecho && !p.opcional) { fx.estado = "atorado"; fx.msg = "no encontramos «" + (p.campo || p.texto) + "»";
           aviso("No pudimos llenar «" + (p.campo || p.texto) + "». Complétalo tú y toca «Facturar»."); vigilar(); return; }
         if (p.accion === "alto") { fx.estado = "listo_para_facturar"; vigilar(); return; }

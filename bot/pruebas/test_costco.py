@@ -1,5 +1,7 @@
 """30/dic/2026 (Costco): el bot se quedó 5 minutos esperando que alguien resolviera la insignia «protegido por reCAPTCHA», que
 no tiene nada que resolver, y además iba a escribir el número del cajero en lugar del número de ticket."""
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -129,3 +131,54 @@ def test_datos_para_copiar_como_los_pide_el_portal():
     filas = celular.datos_para_copiar({"folio": NUMERO, "total": 310.0, "fecha": "2026-12-30"}, {"rfc": "XAXX010101000"}, "costco")
     assert filas[:2] == [["Ticket / Orden", NUMERO], ["Total pagado", "310.00"]]
     assert "Total" not in dict(filas) and "Folio" not in dict(filas) and dict(filas)["RFC"] == "XAXX010101000"
+
+
+def test_guion_del_celular_llena_la_primera_pantalla():
+    g = celular.guion("costco", {"folio": NUMERO, "total": 1234.5}, {"rfc": "XAXX010101000"})
+    assert [p.get("valor") for p in g["pasos"]] == [NUMERO, "$1,234.50", "XAXX010101000", None]
+    assert g["parcial"] and g["pasos"][-1]["accion"] == "alto"          # «Continuar» lo toca la persona
+    assert not g["exito"]      # no se conoce el texto final: no se marca facturado solo
+
+
+# Como el portal: el total tiene máscara de pesos (pone «$0.00» al entrar y recorre los dígitos al teclear)
+PORTAL = """<!doctype html><meta charset=utf-8><body><div hidden><button>Continuar</button></div>
+<p style="height:300px">Costco</p><input id=buscar placeholder=Buscar><input id=ticket name=_x_ticket><input id=monto name=_x_monto><input id=rfc name=_x_rfc>
+<button id=borrar>Borrar</button><button id=sigue onclick="tocado=1"><i></i> Continuar</button><script>var tocado=0;
+const solo=v=>'$'+(Number(v.replace(/\\D/g,''))/100).toLocaleString('en-US',{minimumFractionDigits:2});
+monto.addEventListener('focus',()=>{monto.value=solo(monto.value)});monto.addEventListener('blur',()=>{monto.value=solo(monto.value)});
+</script>"""
+SIGUIENTE = "<!doctype html><meta charset=utf-8><body><input id=correo><button id=b onclick='tocado=1'>Continuar</button><script>var tocado=0</script>"
+
+
+@pytest.fixture(scope="module")
+def pagina():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b.new_page(viewport={"width": 390, "height": 760})
+        b.close()
+
+
+def _llenador():
+    app = (Path(__file__).resolve().parents[2] / "app.js").read_text(encoding="utf-8")
+    return re.search(r"^function llenadorPortal\(G, desde\) \{.*?^\}", app, re.S | re.M).group(0)
+
+
+def test_la_app_llena_y_la_persona_toca_continuar(pagina):
+    g = celular.guion("costco", {"folio": NUMERO, "total": 310.0}, {"rfc": "XAXX010101000"})
+    pagina.set_content(PORTAL)
+    pagina.evaluate(f"({_llenador()})({json.dumps(g)}, 0)")
+    pagina.wait_for_function("window.__fx.estado === 'listo_para_facturar'")
+    assert [pagina.input_value(f"#{i}") for i in ("ticket", "monto", "rfc", "buscar")] == [NUMERO, "$310.00", "XAXX010101000", ""]
+    assert pagina.evaluate("tocado") == 0 and "toca «Continuar»" in pagina.inner_text("#__fxAviso")
+    pagina.click("#sigue")
+    assert pagina.evaluate("tocado") == 1 and pagina.locator("#__fxAviso").count() == 0
+
+
+def test_en_la_pantalla_que_no_conocemos_no_estorba(pagina):
+    g = celular.guion("costco", {"folio": NUMERO, "total": 310.0}, {"rfc": "XAXX010101000"})
+    pagina.set_content(SIGUIENTE)
+    pagina.evaluate("window.__fx = undefined")
+    pagina.evaluate(f"({_llenador()})({json.dumps(g)}, 3)")
+    pagina.wait_for_function("window.__fx.estado === 'listo_para_facturar'", timeout=8000)
+    assert pagina.locator("#__fxAviso").count() == 0 and pagina.input_value("#correo") == "" and pagina.evaluate("tocado") == 0

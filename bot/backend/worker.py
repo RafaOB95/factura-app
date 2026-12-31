@@ -110,8 +110,12 @@ MENSAJE_CELULAR = ("Este portal solo deja facturar desde tu celular. Toca «Fact
                    "llenamos todo y tú solo confirmas.")
 
 
-MENSAJE_CELULAR_O_ESPERA = ("El portal no nos dejó pasar esta vez; lo volvemos a intentar solos. Si tienes prisa, toca "
-                            "«Abrir el portal» y copia los datos de abajo.")
+MENSAJE_CELULAR_PARCIAL = ("Este portal solo deja facturar desde tu celular. Ábrelo con el botón de abajo: llenamos la primera "
+                           "pantalla y tú completas lo que siga.")
+
+
+MENSAJE_CELULAR_O_ESPERA = ("El portal no nos dejó pasar esta vez; lo volvemos a intentar solos. Si tienes prisa, factúralo "
+                            "desde tu celular con el botón de abajo.")
 
 
 MENSAJE_CELULAR_COPIAR = ("Este portal solo deja facturar desde tu celular. Toca «Abrir el portal» y copia los datos de "
@@ -143,9 +147,11 @@ def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, fi
     if reintentar_en:
         return terminar(conn, t, worker, "error", MENSAJE_CELULAR_O_ESPERA, reintentar_en=reintentar_en)
     avisos.avisar_usuario(conn, t.get("user_id"), f"{nombre}: factúralo desde tu celular",
+                          "Llenamos la primera pantalla y tú completas lo que siga." if (g or {}).get("parcial") else
                           "Llenamos todo; tú solo tocas «Facturar»." if g else
                           "Ábrelo desde la app; ahí están tus datos listos para copiar.", t["id"])
-    return terminar(conn, t, worker, "requiere_usuario", MENSAJE_CELULAR if g else MENSAJE_CELULAR_COPIAR)
+    return terminar(conn, t, worker, "requiere_usuario", MENSAJE_CELULAR_COPIAR if not g else
+                    MENSAJE_CELULAR_PARCIAL if g["parcial"] else MENSAJE_CELULAR)
 
 
 # El portal usa la verificación invisible (sin casilla) y no le dio el visto bueno al navegador del servidor: no hay nada
