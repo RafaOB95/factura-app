@@ -231,6 +231,7 @@ FILTROS = {
     "mayus": lambda v: str(v).upper(),
     "ruta": lambda v: re.sub(r"^https?://[^/]+/?", "", str(v)).strip("/"),   # https://x.com/a/b/ → a/b
     "monto2": lambda v: f"{float(v):.2f}",
+    "pesos": lambda v: f"${float(v):,.2f}",                           # campos con máscara: 1234.5 → $1,234.50
     "entero_si_cabe": lambda v: (str(int(float(v))) if float(v).is_integer() else f"{float(v):.2f}"),
     "fecha_dmy": lambda v: datetime.strptime(str(v), "%Y-%m-%d").strftime("%d/%m/%Y"),
     "fecha_ymd_diagonal": lambda v: datetime.strptime(str(v), "%Y-%m-%d").strftime("%Y/%m/%d"),

@@ -108,7 +108,7 @@ def guion(nombre: str, datos: dict, perfil: dict) -> dict:
         if "valor" in q:
             q["valor"] = motor.resolver(q["valor"], ctx)
         pasos.append(q)
-    return {"receta": nombre, "portal": r["portal"], "pasos": pasos,
+    return {"receta": nombre, "portal": r["portal"], "pasos": pasos, "parcial": bool(r.get("parcial")),
             "exito": r.get("exito", []), "errores": r.get("errores", [])}
 
 
