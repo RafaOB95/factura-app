@@ -31,7 +31,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from facturador import motor, agente, cruce, celular, navegador
-from . import avisos, cfdi, correo, doctor, revision
+from . import avisos, cfdi, correo, doctor, prueba_captcha, revision
 from .almacen import desde_entorno
 from .sembrar_comercios import limpiar_nombre, mismo_comercio
 
@@ -505,7 +505,7 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
                      (ruta, ruta_audio, json.dumps(opciones or {}),
                       aviso or "escribe el código que aparece en la imagen", t["id"]))
         if vuelta[0] == 1:   # la app pudo quedar en segundo plano: aviso con el primer código del intento
-            avisar(f"{nombre}: escribe el código", f"Tienes {espera_max // 60} minutos.", "codigo")
+            avisar(f"{nombre}: escribe el código", f"Tienes {tiempo_para_contestar(espera_max)}.", "codigo")
         limite = time.time() + espera_max
         accion = None
         try:
@@ -733,6 +733,18 @@ def lector_respaldo_por_defecto(foto: bytes) -> dict:
     return lector_ia.leer(foto)
 
 
+def perfil_para_portal(perfil: dict, t: dict) -> dict:
+    """Los datos fiscales como los usan las recetas."""
+    # Datos extra que el cliente ya nos dio (domicilio, teléfono...): disponibles como {perfil.colonia} etc.
+    p = {**(perfil.get("datos_extra") or {}),
+         **{k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}}
+    p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
+    # En los portales va la dirección de recepción de la app: la factura llega al buzón, se guarda y se le
+    # reenvía al cliente a su correo real (backend/correo.py)
+    p["correo"] = correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")
+    return p
+
+
 def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_defecto,
                  lector_respaldo: Callable = lector_respaldo_por_defecto,
                  headless: bool = True, recetas: Path = RECETAS) -> str | None:
@@ -824,13 +836,7 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
             return terminar(conn, t, worker, "rechazado", "falta elegir el uso del CFDI para este ticket")
 
         perfil = conn.execute("select * from perfiles_fiscales where id = %s", (t["perfil_id"],)).fetchone()
-        # Datos extra que el cliente ya nos dio (domicilio, teléfono...): disponibles como {perfil.colonia} etc.
-        p = {**(perfil.get("datos_extra") or {}),
-             **{k: perfil.get(k) for k in ("rfc", "nombre", "nombres", "apellidos", "cp", "regimen", "correo")}}
-        p["uso_cfdi"] = t["uso_cfdi"]   # el que eligió el usuario para este ticket, no el del perfil
-        # En los portales va la dirección de recepción de la app: la factura llega al buzón, se guarda y se le
-        # reenvía al cliente a su correo real (backend/correo.py)
-        p["correo"] = correo.direccion_recepcion(perfil["id"]) or perfil.get("correo")
+        p = perfil_para_portal(perfil, t)
         folio = motor.folio_del_patron(receta_completa(c, recetas), t["datos"] or {})
         if folio and folio != str(t["datos"].get("folio") or ""):
             t["datos"] = {**t["datos"], "folio": folio}
@@ -2268,6 +2274,8 @@ def main():
         if time.time() >= proximo_latido:
             latido()
             proximo_latido = time.time() + 60
+            if prueba_captcha.hay_una():
+                mp.Process(target=prueba_captcha.proceso, daemon=True).start()
         if time.time() >= proxima_limpieza:
             proxima_limpieza = time.time() + 6 * 3600
             try:
