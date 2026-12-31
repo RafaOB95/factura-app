@@ -260,12 +260,21 @@ def se_aplica_solo(archivos: list[str]) -> bool:
     return bool(archivos) and not any(a.startswith(PROTEGIDOS) for a in archivos)
 
 
-def _mezclar(numero: int) -> bool:
-    r = httpx.put(f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{numero}/merge",
-                  headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
-                           "Accept": "application/vnd.github+json"},
-                  json={"merge_method": "squash"}, timeout=30)
-    return r.status_code == 200
+def _mezclar(numero: int, intentos: int = 6, espera: float = 10) -> bool:
+    """Publica el arreglo. GitHub contesta 405/409 mientras calcula si se puede mezclar un PR recién abierto, o si otro
+    arreglo se publicó en ese mismo momento (El Bajío, 30/dic/2026: el arreglo se quedó esperando): se insiste un minuto."""
+    for i in range(intentos):
+        r = httpx.put(f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{numero}/merge",
+                      headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                               "Accept": "application/vnd.github+json"},
+                      json={"merge_method": "squash"}, timeout=30)
+        if r.status_code == 200:
+            return True
+        print(f"[doctor] PR {numero}: GitHub contestó {r.status_code} al publicarlo (intento {i + 1})", flush=True)
+        if r.status_code not in (405, 409, 500, 502, 503) or i == intentos - 1:
+            return False
+        time.sleep(espera)
+    return False
 
 
 def _crear_pr(rama: str, titulo: str, cuerpo: str) -> str | None:
@@ -377,7 +386,8 @@ def marcar_bloqueo(db: str, ticket_id: str) -> None:
         # El cliente nunca ve el error técnico (selectores, Cloudflare): solo que estamos en ello
         c.execute("""update tickets set datos = datos || jsonb_build_object('bloqueo_antibot', true),
                        mensaje = 'estamos generando tu factura; te avisamos en cuanto esté lista'
-                     where id = %s and estado in ('manual', 'rechazado', 'error', 'requiere_usuario')""",
+                     where id = %s and estado in ('manual', 'rechazado', 'error', 'requiere_usuario')
+                       and not (datos ? 'en_celular')""",   # ya tiene su portal en la app: no se le tapa el mensaje
                   (ticket_id,))
 
 
@@ -563,7 +573,8 @@ def atender(ticket_id: str, motivo: str, forzar: bool = False) -> None:
     elif estado == "dato_corregido":
         avisar("Dato del ticket corregido", resumen[:900] + "\n\nEl ticket se reintenta solo.", prioridad="low")
     elif pr:
-        avisar("Corrección lista para aprobar", resumen[:900] + "\n\nToca la configuración del doctor o del servidor: revísalo y dale Merge.",
+        avisar("Corrección lista para aprobar", resumen[:900] + "\n\nNo se publicó sola (toca al doctor o al servidor, o GitHub no "
+               "la dejó mezclar): revísala y dale Merge.",
                pr, "high")
     else:
         avisar("El doctor no pudo corregirlo", (resumen or estado)[:900], prioridad="default")
