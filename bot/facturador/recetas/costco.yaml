@@ -14,20 +14,6 @@ notas: >-
 copiar:
   Ticket / Orden: "{ticket.folio}"
   Total pagado: "{ticket.total|monto2}"
-# Factura que ya existe pero no tenemos: el portal la reenvía al correo que se le ponga y llega al buzón. Pestaña vista el
-# 30/dic/2026 (ticket, membresía y correo dos veces); falta conocer el texto con el que confirma.
-recuperar:
-  - ir: https://www3.costco.com.mx/facturacion
-  - clic: "texto=Reenvío"
-  - escribir:
-      "label=Ticket / Orden": "{ticket.folio}"
-      "label=Membresía": "{ticket.membresia|sin_ceros}"
-      "label=Correo Electrónico": "{perfil.correo}"
-      "label=Confirmación de Correo": "{perfil.correo}"
-  - clic: "texto=Continuar"
-  - esperar: 5
-  - error_si_texto: ["No se pudo validar el captcha[^.]*", "[^.\n]*no corresponden?[^.\n]*", "[^.\n]*no (existe|se encontr)[^.\n]*"]
-  - esperar_texto: ["enviado", "enviada", "se envió", "exitos", "éxito"]
 pasos:
   - ir: https://www3.costco.com.mx/facturacion
   # 17/dic/2026: "Total pagado" tiene máscara de moneda; con fill() quedaba "$0.00334.00" y Continuar no avanzaba.

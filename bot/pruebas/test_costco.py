@@ -125,31 +125,6 @@ def test_si_una_persona_ya_lo_intento_no_se_insiste(al_celular):
     assert estado == "requiere_usuario" and avisos and any("modo = 'celular'" in q for q, _ in conn.sql)
 
 
-PAGINA_COSTCO = """<body><a role=tab href=# onclick="g.hidden=true;r.hidden=false">Reenvío</a>
-<div id=g><label>Ticket / Orden<input></label><button>Continuar</button></div>
-<div id=r hidden><label>Ticket / Orden<input id=t></label><label>Membresía<input id=m></label>
-<label>Correo Electrónico<input id=c></label><label>Confirmación de Correo<input id=c2></label>
-<button onclick="r.innerHTML = [t.value,m.value,c.value,c2.value].join('|') == '%s' ? '%s' : 'Los datos no corresponden'">Continuar</button></div>"""
-
-
-@pytest.mark.parametrize("respuesta,estado", [("Factura enviada", "recuperado"),
-                                              ("No se pudo validar el captcha, intenta de nuevo.", "error")])
-def test_pide_el_reenvio_de_una_factura_que_ya_existe(tmp_path, monkeypatch, respuesta, estado):
-    pytest.importorskip("playwright.sync_api")
-    pagina = tmp_path / "costco.html"
-    pagina.write_text(PAGINA_COSTCO % (f"{NUMERO}|900012345678|b@x.mx|b@x.mx", respuesta), encoding="utf-8")
-    pasos = [{"ir": pagina.as_uri()}, *[p for p in COSTCO["recuperar"] if "ir" not in p and "esperar" not in p]]
-    try:
-        res = motor.recuperar({**COSTCO, "recuperar": pasos}, {"folio": NUMERO, "membresia": "0000900012345678"},
-                              {"correo": "b@x.mx", "nombre": "A B C"}, salida=tmp_path)
-    except Exception as e:
-        if "Executable doesn't exist" in str(e):
-            pytest.skip("sin navegador")
-        raise
-    assert res.estado == estado, res.mensaje
-    assert not res.archivos
-
-
 def test_datos_para_copiar_como_los_pide_el_portal():
     filas = celular.datos_para_copiar({"folio": NUMERO, "total": 310.0, "fecha": "2026-12-30"}, {"rfc": "XAXX010101000"}, "costco")
     assert filas[:2] == [["Ticket / Orden", NUMERO], ["Total pagado", "310.00"]]
