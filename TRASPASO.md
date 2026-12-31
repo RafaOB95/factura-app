@@ -150,8 +150,8 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
 ## Browserless (navegador rentado)
 
 `bot/facturador/navegador.py` decide de dónde sale el navegador. Sirve para abrir más navegadores a la vez sin crecer el
-servidor; **no** es para entrar a portales que bloquean bots: va sin resolver captchas, sin `stealth` y sin proxy residencial
-(decisión del dueño, 31/dic/2026, y hay una prueba que lo cuida). Esos portales siguen yendo al celular del cliente.
+servidor; **no** es para entrar a portales que bloquean bots: va sin resolver captchas (lo pidió el dueño, 31/dic/2026), y sin
+`stealth`, sin proxy residencial y sin los captchas invisibles (lo decidió Claude al hacerlo). Hay una prueba que lo cuida. Esos portales siguen yendo al celular del cliente.
 
 - **Verificación que contesta una persona** (31/dic/2026): si sale y ella está en la app, el portal se vuelve a abrir en
   Browserless y la contesta ahí (`motor.con_cambio_de_navegador`). Nunca después de «Facturar»; máximo 3 veces por ticket.
@@ -162,6 +162,8 @@ servidor; **no** es para entrar a portales que bloquean bots: va sin resolver ca
 - También se puede pedir para todo un comercio con `usa_browserless: true` en su receta. Hoy ninguna lo tiene.
 - Al arrancar con la llave puesta se prueba solo (abre tres portales, sin llenar nada) y deja el resultado en
   `app_config.browserless_prueba`.
+- **Probar con un captcha de verdad** (`backend/prueba_captcha.py`): con un ticket ya facturado, abre su portal en Browserless
+  y le pide el código a la persona, sin llegar a emitir. Se pide en `app_config.browserless_captcha`; ahí queda el resultado.
 - Las recetas con `usa_browserless: true` no emiten con el plan gratis: la sesión se puede cortar a la mitad.
 - Los datos fiscales del cliente pasan por esa empresa: debe estar en el aviso de privacidad antes de usarlo con clientes.
 
