@@ -10,6 +10,10 @@ notas: >-
   cajero, ni AUTO, ni TICKET. «Total pagado» tiene máscara de moneda: debe quedar igual al total del ticket. La insignia de
   reCAPTCHA de la esquina es solo un aviso, no hay nada que resolver. Costco manda la factura por correo (hasta 24 horas);
   si la pantalla final ofrece descargar el XML y el PDF, bájalos. La pestaña «Reenvío» es para facturas que ya existen.
+# Desde el celular (cuando el portal no valida al servidor: «No se pudo validar el captcha», 30/dic/2026)
+copiar:
+  Ticket / Orden: "{ticket.folio}"
+  Total pagado: "{ticket.total|monto2}"
 pasos:
   - ir: https://www3.costco.com.mx/facturacion
   # 17/dic/2026: "Total pagado" tiene máscara de moneda; con fill() quedaba "$0.00334.00" y Continuar no avanzaba.

@@ -141,15 +141,27 @@ def pasar_a_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, fi
     return terminar(conn, t, worker, "requiere_usuario", MENSAJE_CELULAR if g else MENSAJE_CELULAR_COPIAR)
 
 
-def verificacion_al_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, tipo: str):
+# El portal usa la verificación invisible (sin casilla) y no le dio el visto bueno al navegador del servidor: no hay nada
+# que una persona pueda marcar en la pantalla del bot (Costco, 30/dic/2026)
+CAPTCHA_NO_VALIDADO = re.compile(r"no se pudo (?:validar|verificar) el (?:re)?captcha|"
+                                 r"recaptcha[^.\n]{0,40}(?:no (?:es |fue )?v[aá]lid|inv[aá]lid|fall[oó]|expir)", re.I)
+
+
+def captcha_invisible_rechazado(res, c: dict | None) -> bool:
+    return (res.estado not in ("emitido", "simulado") and res.fase != "emitir" and (c or {}).get("modo") != "asistido"
+            and bool(CAPTCHA_NO_VALIDADO.search(res.datos.get("texto_pagina") or "")))
+
+
+def verificacion_al_celular(conn, t: dict, worker: str, c: dict | None, perfil: dict, tipo: str, fijo: bool = True):
     """Una persona intentó la verificación en la pantalla del bot y el portal no la dio por buena: al navegador del
     servidor le ponen fotos sin fin, aunque se contesten bien (La Mexicana, 30/dic/2026: 5 rondas en 44 segundos). En su
-    celular sí pasa: se le da el portal con sus datos, y los próximos tickets de ese comercio van directo ahí."""
+    celular sí pasa: se le da el portal con sus datos, y los próximos tickets de ese comercio van directo ahí.
+    `fijo=False`: a veces sí deja pasar al servidor, así que el siguiente ticket se vuelve a intentar solo."""
     d = t.get("datos") or {}
     url = d.get("portal") or ((c or {}).get("variables") or {}).get("url")
     if url and not str(url).startswith("http"):
         url = f"https://{url}"
-    if c and c.get("clave"):
+    if fijo and c and c.get("clave"):
         conn.execute("update comercios set modo = 'celular' where clave = %s and modo is distinct from 'manual'", (c["clave"],))
     return pasar_a_celular(conn, t, worker, c, perfil, f"verificación ({tipo})", url)
 
@@ -934,6 +946,9 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
                 conn.execute("update tickets set datos = datos || %s::jsonb where id = %s",
                              (json.dumps({"portal": res.datos["portal_corregido"]}), t["id"]))
 
+            if captcha_invisible_rechazado(res, c):
+                diagnosticar(conn, t, c, res, origen, receta)
+                return verificacion_al_celular(conn, t, worker, c, p, "reCAPTCHA invisible", fijo=False)
             if res.estado not in ("simulado", "emitido", "requiere_usuario"):
                 diagnosticar(conn, t, c, res, origen, receta)
                 # El agente (IA) ya tuvo su oportunidad y no pudo: entra el doctor en ese momento. No se espera
