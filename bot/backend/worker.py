@@ -30,7 +30,7 @@ import httpx
 import psycopg
 from psycopg.rows import dict_row
 
-from facturador import motor, agente, cruce, celular
+from facturador import motor, agente, cruce, celular, navegador
 from . import avisos, cfdi, correo, doctor, revision
 from .almacen import desde_entorno
 from .sembrar_comercios import limpiar_nombre, mismo_comercio
@@ -2188,6 +2188,31 @@ def limpiar_archivos() -> int:
         return len(rutas)
 
 
+def probar_browserless() -> None:
+    """Al arrancar, si alguien puso la llave de Browserless: se abren tres portales que ya facturamos solos, sin llenar nada,
+    y el resultado queda en app_config.browserless_prueba. Así se sabe si sirve sin entrar al servidor. Si ya salió bien en
+    los últimos 30 días no se repite."""
+    if not navegador.disponible():
+        return
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, row_factory=dict_row) as conn:
+            fila = conn.execute("select valor from app_config where clave = 'browserless_prueba'").fetchone()
+            previa = json.loads(fila["valor"]) if fila else {}
+            hace = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(previa["cuando"]) if previa else None
+            if previa.get("ok") and hace < dt.timedelta(days=30):
+                return
+            urls = [r["url"] for r in conn.execute("""select variables->>'url' url from comercios
+                       where activo and verificado and modo = 'auto' and variables->>'url' like 'https://%'
+                       order by clave limit 3""")]
+            res = navegador.probar(urls)
+            res["cuando"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            conn.execute("""insert into app_config (clave, valor) values ('browserless_prueba', %s)
+                            on conflict (clave) do update set valor = excluded.valor""", (json.dumps(res),))
+            print(f"[browserless] prueba: {'bien' if res['ok'] else 'mal'} {res.get('error', '')}", flush=True)
+    except Exception as e:
+        print(f"[browserless] {type(e).__name__}: {navegador.sin_llave(e)[:200]}", flush=True)
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--una-vez", action="store_true")
@@ -2203,6 +2228,7 @@ def main():
     import sys
     liberar_huerfanos()
     al_arrancar()
+    mp.Process(target=probar_browserless, daemon=True).start()   # aparte: puede tardar un par de minutos
     hijos: list = []
     proxima_revision = time.time() + 60
     proximo_latido = 0.0
