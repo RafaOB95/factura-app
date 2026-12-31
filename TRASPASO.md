@@ -150,8 +150,7 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
 ## Pendientes
 
 ### Del dueño
-- Aprobar o cerrar los PR abiertos. **#195** (el doctor insiste al publicar) sí hace falta. **#193** ya no: lo resolvió #197.
-  #78, #80, #143 y #163 son arreglos viejos del doctor; revisar si aportan algo antes de cerrarlos.
+- PR abiertos: #78, #80, #143 y #163 son arreglos viejos del doctor; revisar si aportan algo antes de cerrarlos.
 - Reinstalar una vez la app de iPhone desde Xcode para que después se actualice sola (y cada 7 días por la cuenta gratuita).
 - Seguridad: borrar archivos `.json` de claves descargados; rotar las claves de Firebase, de la tarea automática y
   de los avisos.
