@@ -707,6 +707,8 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, pista: str | Non
               f"repítelo: {json.dumps(hechos, ensure_ascii=False, default=str)[:3000]}") if hechos else None
         return _facturar_con_agente(cliente, ticket, perfil, pista="\n".join(x for x in (pista, ya) if x) or None,
                                     vivo=vivo, remoto=remoto, cambiar=cambiar, hechos=hechos, **kw)
+    if not navegador.cambio_listo(con_ia=True):
+        return correr(remoto=False, cambiar=False)
     return motor.con_cambio_de_navegador(correr, vivo)
 
 

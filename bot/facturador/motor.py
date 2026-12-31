@@ -405,7 +405,13 @@ def revisar_vivo(page, ctx: dict) -> None:
         return
     if ctx.get("_cambiar_navegador") and info["tipo"] != "pagina":
         raise CambiarNavegador(info["tipo"])
+    # La sesión rentada es corta. Ya emitiendo NUNCA se vuelve a empezar: serían dos facturas
+    hasta, puede_empezar = getattr(f, "hasta", float("inf")), not ctx.get("_emitiendo")
+    if puede_empezar and hasta - time.time() < navegador.MINIMO_PARA_CONTESTAR:
+        raise SesionAgotada("no alcanza el tiempo para contestar")
     if not f(page, info):
+        if puede_empezar and time.time() >= hasta:
+            raise SesionAgotada("no alcanzó el tiempo para contestar")
         raise RequiereUsuario("el portal pide una verificación de seguridad; la resuelve una persona")
     page.wait_for_timeout(1500)
 
@@ -429,8 +435,10 @@ def con_cambio_de_navegador(correr, persona):
 def antes_de_emitir_en(nav, ctx: dict) -> None:
     """Punto de no retorno: de aquí en adelante ya no se cambia de navegador, y la sesión debe alcanzar para terminar."""
     ctx["_cambiar_navegador"] = False
-    if navegador.restante(nav) < navegador.RESERVA:
+    if navegador.restante(nav) < navegador.reserva():
         raise SesionAgotada("no alcanza el tiempo para emitir")
+    ctx["_emitiendo"] = True
+    navegador.poner_limite(nav, ctx.get("_vivo"), guardar=10)
 
 
 def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path) -> None:

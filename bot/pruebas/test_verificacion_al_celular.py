@@ -111,3 +111,13 @@ def test_banderas_internas_no_se_ven_en_la_app():
     texto = open(worker.__file__, encoding="utf-8").read()
     for bandera in ("rescatado", "reintento_corto"):
         assert f'"{bandera}": true' not in texto and f'"{bandera}\\": true' not in texto
+
+
+def test_si_se_acaba_la_sesion_rentada_no_se_manda_al_celular(monkeypatch, reloj):
+    """Con el plan gratis de Browserless hay menos de un minuto: quedarse sin tiempo no es «no pasó»."""
+    info = {"tipo": "google.com", "caja": {"x": 0, "y": 0, "width": 400, "height": 580}, "botones": []}
+    monkeypatch.setattr(vivo, "detectar", lambda page: info)
+    f = worker.vivo_factory(Conn([[dict(CLIC) for _ in range(6)]]), Almacen(), {"id": "t", "user_id": "u", "datos": DATOS})
+    f.hasta = 45
+    assert f(Pagina(), info) is False and f.no_paso is None
+    assert worker.tiempo_para_contestar(300) == "5 min" and worker.tiempo_para_contestar(47) == "40 segundos"

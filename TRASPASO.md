@@ -154,14 +154,15 @@ servidor; **no** es para entrar a portales que bloquean bots: va sin resolver ca
 (decisión del dueño, 31/dic/2026, y hay una prueba que lo cuida). Esos portales siguen yendo al celular del cliente.
 
 - **Verificación que contesta una persona** (31/dic/2026): si sale y ella está en la app, el portal se vuelve a abrir en
-  Browserless y la contesta ahí (`motor.con_cambio_de_navegador`). Nunca después de «Facturar»; si la sesión se corta, sigue
-  en el servidor; máximo 3 veces por ticket. Pide `BROWSERLESS_TOKEN` y `BROWSERLESS_SEGUNDOS` de 300 o más. No aplica a
-  la verificación invisible (Costco), a las letras que se escriben, ni a los portales que bloquean bots.
+  Browserless y la contesta ahí (`motor.con_cambio_de_navegador`). Nunca después de «Facturar»; máximo 3 veces por ticket.
+  Si la sesión se corta o no alcanza el tiempo, le sale otra vez en el servidor. Basta con `BROWSERLESS_TOKEN`: con el plan
+  gratis (2 minutos) entra solo si la receta ya está completa; para portales que llena la IA hace falta
+  `BROWSERLESS_SEGUNDOS` de 300 o más. No aplica a la verificación invisible (Costco), a las letras que se escriben, ni a
+  los portales que bloquean bots.
 - También se puede pedir para todo un comercio con `usa_browserless: true` en su receta. Hoy ninguna lo tiene.
 - Al arrancar con la llave puesta se prueba solo (abre tres portales, sin llenar nada) y deja el resultado en
   `app_config.browserless_prueba`.
-- Con el plan gratis (sesiones de 2 minutos) no se emite: la sesión se puede cortar a la mitad. Para emitir hay que poner
-  `BROWSERLESS_SEGUNDOS` con lo que dure la sesión del plan contratado (mínimo 300).
+- Las recetas con `usa_browserless: true` no emiten con el plan gratis: la sesión se puede cortar a la mitad.
 - Los datos fiscales del cliente pasan por esa empresa: debe estar en el aviso de privacidad antes de usarlo con clientes.
 
 ## Pendientes

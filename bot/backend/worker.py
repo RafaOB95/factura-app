@@ -535,6 +535,10 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
 TOQUES_SIN_PASAR = 20      # una verificación normal se pasa con menos de 10
 
 
+def tiempo_para_contestar(segundos: float) -> str:
+    return f"{round(segundos / 60)} min" if segundos >= 90 else f"{max(10, int(segundos // 10) * 10)} segundos"
+
+
 def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.0):
     """
     Verificación en vivo (cualquier captcha «humano»): el bot se pausa con el navegador abierto, sube cada segundo
@@ -568,7 +572,7 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
         limite = min(time.time() + espera_max, resolver.hasta)   # la sesión rentada puede acabarse antes
         conn.execute("update tickets set vivo_eventos = '[]'::jsonb, captcha_pedido = now(), captcha_path = %s, "
                      "mensaje = 'resuelve la verificación del portal' where id = %s", (ruta, t["id"]))
-        avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {max(1, round((limite - time.time()) / 60))} min).",
+        avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {tiempo_para_contestar(limite - time.time())}).",
                "codigo")
         vp = page.viewport_size or {"width": 1280, "height": 800}
         inicio, n, vuelta, toques = time.time(), 0, 0, 0
@@ -638,7 +642,8 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
                         vuelta = 0                  # y revisar enseguida si ya pasó
                         break
                     time.sleep(0.1)
-            if toques >= 5:      # sí lo intentó (abrir y no hacer nada no cuenta)
+            # sí lo intentó (abrir y no hacer nada no cuenta), y no fue que se le acabó el tiempo a la sesión rentada
+            if toques >= 5 and limite >= inicio + espera_max - 1:
                 resolver.no_paso = info["tipo"]
             estado(estado="vencido")
             conn.execute("update tickets set falta_codigo = true where id = %s", (t["id"],))
