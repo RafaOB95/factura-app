@@ -62,3 +62,20 @@ def test_operador_que_toco_resolver_si_esta_presente(monkeypatch):
     pedir = worker.pedir_captcha_factory(conn, Almacen(), t, espera_max=0)
     pedir(b"png")
     assert any("captcha_pedido = now()" in q for q, _ in conn.sql)   # se mostró la imagen
+
+
+def test_cada_imagen_tiene_su_propio_nombre(monkeypatch):
+    """31/dic/2026 (Chedraui): en un segundo intento la imagen se guardaba con el mismo nombre y la app enseñaba las letras
+    del intento anterior; la persona las escribía bien y el portal decía que no coincidían."""
+    monkeypatch.setattr(worker.avisos, "avisar_usuario", lambda *a, **k: 1)
+    rutas = []
+
+    class Almacen:
+        def subir(self, ruta, *a):
+            rutas.append(ruta)
+            return ruta
+    t = {"id": "x", "user_id": "u", "creado": datetime.now(timezone.utc), "usuario_presente": None, "datos": {}}
+    for _ in range(3):      # tres intentos del mismo ticket, cada uno desde cero
+        worker.time.sleep(0.002)
+        worker.pedir_captcha_factory(Conn([]), Almacen(), t, espera_max=0)(b"png")
+    assert len(set(rutas)) == 3 and all(r.startswith("tickets/u/captcha/x_") for r in rutas)

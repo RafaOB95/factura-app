@@ -491,8 +491,10 @@ def pedir_captcha_factory(conn, almacen, t: dict, espera_max: int = 180, cada: f
                 avisar(f"{nombre} necesita un código" if por_operador else f"{nombre} necesita tu código",
                        "Toca aquí y escribe el código de seguridad para terminar la factura.", "resolver")
             return None
-        vuelta[0] += 1   # nombre distinto en cada imagen: el teléfono no muestra una vieja de su caché
-        base = f"tickets/{t['user_id']}/captcha/{t['id']}_{vuelta[0]}"
+        vuelta[0] += 1
+        # Nombre distinto en cada imagen, también entre un intento y otro: la app guarda la dirección casi una hora y
+        # enseñaba las letras del intento anterior (Chedraui, 31/dic/2026: la persona escribía bien un código ya vencido)
+        base = f"tickets/{t['user_id']}/captcha/{t['id']}_{time.time_ns() // 1_000_000}_{vuelta[0]}"
         ruta = almacen.subir(f"{base}.png", png, "image/png")
         ruta_audio = None
         if audio:
