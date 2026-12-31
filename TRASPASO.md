@@ -41,8 +41,10 @@ independientes (régimen 612 / RESICO).
      conocido de la cadena), lo navega como una persona, llena los datos y **aprende la receta** para la próxima vez.
      No busca el portal en internet todavía (pendiente 3).
    - **Comercio marcado sin facturación automática** en el catálogo: queda en `manual`.
-   - **Comercio que solo factura por WhatsApp, correo o en sucursal**: hoy **no se detecta**; el agente lo intenta,
-     no encuentra portal y el ticket se queda en `manual` (pendiente 1).
+   - **Portal que rechaza al servidor** (firewall anti-bots o reCAPTCHA): el ticket pasa al **celular del cliente**, ver
+     «Facturar desde el celular».
+   - **Comercio que factura por correo**: el bot manda la solicitud con la foto (`worker.pedir_por_correo`) y la factura se
+     guarda sola cuando llega. Si es por WhatsApp o en sucursal, el ticket queda `rechazado` y se le dice al cliente cómo.
 6. **Antes de emitir** se verifica en pantalla que el RFC, el nombre y el total sean los correctos; si algo no cuadra,
    no se emite.
 7. **Emitir.** Si el perfil está en «facturar sin confirmar» (lo normal), se emite solo; si no, el ticket queda en
@@ -80,7 +82,25 @@ independientes (régimen 612 / RESICO).
 - `sembrar_comercios.sincronizar`: al arrancar lleva a la base lo que cambió en `comercios.yaml` (RFC, alias,
   variables, dominio, plazo) también para comercios que ya existían.
 - `bot/backend/avisos.py`: notificaciones (Web Push y Android vía Firebase FCM, proyecto `factura-19038`).
-- Pruebas: `cd bot && python -m pytest pruebas -q` (≈100 pruebas). **Todo arreglo lleva su prueba.**
+- Pruebas: `cd bot && python -m pytest pruebas -q` (~320 pruebas). **Todo arreglo lleva su prueba.**
+
+### Facturar desde el celular
+
+Hay portales que no dejan pasar al servidor. **No se les engaña** (regla 2): el portal se abre dentro de la app, en el
+teléfono del cliente, y él da los toques que el portal vigila.
+
+- `worker.pasar_a_celular` guarda en `datos.en_celular` el portal y los datos para copiar (`copiar:` en la receta pone los
+  nombres que usa el portal). `worker.verificacion_al_celular` decide cuándo un captcha manda ahí.
+- Si hay **guion** (`bot/facturador/celular/<receta>.yaml`), la app llena sola y se detiene en el botón final
+  (`llenadorPortal` en `app.js`). `parcial: true` = solo se conocen las primeras pantallas. Hoy: Chamapa y Costco.
+- Sin guion, la app instalada muestra una barra con los datos encima del portal (`barraPortal`).
+- reCAPTCHA **invisible** (Costco): no hay nada que resolver, solo una calificación de la visita. El bot lo reintenta 4 veces
+  espaciadas y siempre igual, con el botón del celular a la mano.
+
+### Facturas que llegan por correo
+
+`bot/backend/correo.py` revisa el buzón (Gmail) cada 5 min y liga cada XML/PDF a su ticket: RFC del cliente + total, y si hay
+varios, RFC del emisor, RFC del catálogo o dominio de quien lo manda. Lo que no se pudo ligar se repasa cada 6 h.
 
 ### Estados de un ticket
 
@@ -106,13 +126,13 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
 7. **No mencionar a los clientes que se usa IA de un proveedor en particular.**
 8. Este repo es **público**: no subir datos personales (RFC, correos, tickets reales) más allá de lo indispensable.
 
-## Estado (16/dic/2026)
+## Estado (cierre del 30/dic/2026)
 
-- 23 tickets subidos de ~15 comercios. Todos los que tenían portal se facturaron; solo ~10 % salió a la primera
-  (el resto pasó por algún arreglo). La reparación automática ya arregla un portal nuevo en ~10 min.
-- Costo estimado de IA a precios de API: ~US$1 por ticket en promedio; casi todo es aprender portales nuevos
-  (una vez por comercio). Leer un ticket cuesta ~US$0.06. Hoy corre con el plan de Claude del dueño.
-- 8 tickets facturados no tienen XML/PDF en la app (el portal los mandó solo por correo o falló la descarga).
+- 68 tickets: 57 facturados, 3 esperando que el cliente los termine en su celular, 2 reintentándose, 2 pedidos al comercio,
+  4 sin factura en línea o ya no facturables. 12 de los facturados no tienen XML en la app.
+- 40 comercios activos: 29 automáticos, 4 asistidos (captcha que escribe la persona), 3 desde el celular, 4 manuales.
+- Costo estimado de IA a precios de API (medido el 16/dic): ~US$1 por ticket en promedio; casi todo es aprender portales
+  nuevos. Hoy corre con el plan de Claude del dueño.
 
 ### Revisión del 30/dic/2026
 
@@ -123,28 +143,29 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
   sin capturas de pantalla con el plan, fallas de la receta tomadas por «el comercio aún no tiene tu ticket», envío de
   correos que se caía después del primero.
 - **Regla nueva:** nada de `except: pass` en piezas automáticas; toda pieza deja su estado en `app_config`.
+- Lo que se agregó ese día (#184 a #202), con su prueba cada uno: dirección del portal mal leída, portal que rechaza la
+  verificación, ticket sin receta en modo celular, factura sin propina, factura ya generada que nunca se vuelve a emitir,
+  factura por correo de otra razón social, reintentos cuando el ticket está por vencer, y Costco. El detalle está en cada PR.
 
 ## Pendientes
 
 ### Del dueño
-- Crear el Gmail del buzón de facturas y su contraseña de aplicación (se carga en el servidor con un script).
-- Android: instalar el APK nuevo y activar avisos.
-- Seguridad: borrar archivos `.json` de claves descargados; rotar la clave de Firebase y el token de la tarea
-  automática (se expusieron parcialmente).
-- Renovar la app de iPhone en Xcode cada 7 días (próxima: 21/dic).
+- Aprobar o cerrar los PR abiertos. **#195** (el doctor insiste al publicar) sí hace falta. **#193** ya no: lo resolvió #197.
+  #78, #80, #143 y #163 son arreglos viejos del doctor; revisar si aportan algo antes de cerrarlos.
+- Reinstalar una vez la app de iPhone desde Xcode para que después se actualice sola (y cada 7 días por la cuenta gratuita).
+- Seguridad: borrar archivos `.json` de claves descargados; rotar las claves de Firebase, de la tarea automática y
+  de los avisos.
 
 ### Del bot (por prioridad)
-1. **Comercios sin portal**: detectar «facturas por WhatsApp / por correo / en sucursal» o tickets sin RFC; no
-   mandarlos al agente; en la app mostrar qué hacer (botón de WhatsApp con mensaje prellenado). Hay 3 tickets así.
-2. Pantalla del ticket: quitar `[object Object]` (campo `escaner`) y evitar preguntas con listas enormes o etiquetas
-   sin sentido (pasó con Wansoft: 1,984 opciones, etiqueta «example»).
-3. Si el ticket no trae la dirección del portal, **buscarla en internet** (así se resolvió Estacionamientos Santa
-   Teresa → Best Parking → portal Pegaso).
-4. El doctor no debe pedir códigos al usuario mientras investiga; solo uno al facturar de verdad.
-5. Avisar al subir la foto si el ticket salió cortado.
-6. Tablero con el % de tickets que salen a la primera, por semana.
-7. Buzón de facturas (Gmail, IMAP): ligar cada XML/PDF a su ticket por RFC receptor + RFC emisor + total + fecha
-   (UUID para duplicados), reenviar al cliente; y solicitud automática por correo a comercios que facturan así.
+1. **Costco, segunda pantalla.** El guion solo llena la primera. La página ya trae los campos de la que sigue: `razonSocial`,
+   `codigoPostal`, `regimenFiscal`, `usoCFDI`, `correo`, `correoConfirmacion` y el botón «Solicitar». Falta confirmar con una
+   factura real qué valores usan las listas y qué texto sale al final.
+2. **La Mexicana (Power Sphere) y Patio Santa Fe**: solo tienen datos para copiar; falta su guion.
+3. Si el ticket no trae la dirección del portal, buscarla en internet.
+4. Avisar al subir la foto si el ticket salió cortado.
+5. Tablero con el % de tickets que salen a la primera, por semana.
+6. Facturados sin XML: solo se recuperan en los comercios cuya receta tiene `recuperar:`.
+7. Una sesión del doctor que se queda en `corriendo` no se cierra sola (`doctor_sesiones`).
 
 ### Para vender
 Cuenta de Apple Developer; aviso de privacidad, términos y cobro; pasar del plan de Claude a la API; dominio propio;
@@ -153,5 +174,18 @@ WhatsApp Business Platform (oficial) si hay suficientes comercios que facturan p
 ## Cómo trabajar si hay varias IAs o personas
 
 - Repartir áreas para no tocar los mismos archivos a la vez (p. ej. una la app, otra las recetas).
-- Todo por rama + PR con descripción clara; el dueño aprueba.
+- Todo por rama + PR con descripción clara. Con otro nombre de rama que no sea `arreglo-claude/…`, el dueño aprueba y mezcla.
 - Antes de empezar: `git pull`, leer este archivo y los PR recientes.
+
+### Primer día de alguien nuevo
+
+1. Clonar y correr las pruebas (Python 3.12), sin necesidad de ninguna llave:
+   ```
+   cd bot && python -m venv .venv && . .venv/bin/activate
+   pip install -r requirements.txt && python -m playwright install --with-deps chromium
+   python -m pytest pruebas -q        # unas 320 pruebas, ~3 min
+   ```
+2. Para cambios de recetas, guiones o la app basta con esto: se trabaja con pruebas y páginas de ejemplo.
+3. **Accesos** que solo da el dueño, y solo si la tarea los pide: colaborador en GitHub, miembro del proyecto en Supabase y
+   servidor. Con usuario propio cada quien; no compartir las llaves del dueño. La base tiene datos fiscales de personas reales.
+4. Lo que se mezcla a `main` llega solo: a la web en ~1 min y al servidor en ~5 min. No hay ambiente de pruebas aparte.
