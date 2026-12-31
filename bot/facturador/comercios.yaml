@@ -146,6 +146,7 @@ costco:
   alias: [costco]
   receta: costco
   modo: auto
+  variables: {url: https://www3.costco.com.mx/facturacion}
 
 liverpool:
   alias: [liverpool]

@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from facturador import motor, vivo
+from backend import worker
+from facturador import celular, motor, vivo
 
 BASE = "https://www.recaptcha.net/recaptcha/api2/"
 
@@ -62,3 +63,37 @@ def test_sin_patron_o_sin_ese_numero_no_se_toca_el_folio():
     assert motor.folio_del_patron({}, {"codigos_barras": [NUMERO]}) is None
     assert motor.folio_del_patron(None, {}) is None
     assert motor.folio_del_patron(COSTCO, {"folio": "900139", "texto": "1" * 25}) is None
+
+
+NO_VALIDO = "Facturación\nNo se pudo validar el captcha, intenta de nuevo.\nRegresar"
+
+
+def _res(texto, estado="incompleta", fase="preparar"):
+    r = motor.Resultado(estado=estado, receta="agente")
+    r.fase, r.datos["texto_pagina"] = fase, texto
+    return r
+
+
+def test_captcha_invisible_rechazado():
+    si = worker.captcha_invisible_rechazado
+    assert si(_res(NO_VALIDO), {"modo": "auto"}) and si(_res(NO_VALIDO, "rechazado"), None)
+    assert not si(_res(NO_VALIDO), {"modo": "asistido"})            # código de imagen: lo vuelve a escribir la persona
+    assert not si(_res(NO_VALIDO, fase="emitir"), None) and not si(_res(NO_VALIDO, "emitido"), None)
+    assert not si(_res("Los datos no corresponden"), None) and not si(_res(None), None)
+
+
+@pytest.mark.parametrize("fijo,cambia", [(False, False), (True, True)])
+def test_pasa_al_celular_sin_fijar_el_comercio(monkeypatch, fijo, cambia):
+    hecho = []
+    monkeypatch.setattr(worker, "pasar_a_celular", lambda conn, t, w, c, p, fw, url: hecho.append((fw, url)) or "requiere_usuario")
+    conn = type("C", (), {"execute": lambda self, sql, p=(): hecho.append(sql)})()
+    t = {"id": 1, "datos": {"portal": "www3.costco.com.mx/facturacion"}}
+    assert worker.verificacion_al_celular(conn, t, "w", {"clave": "costco"}, {}, "x", fijo=fijo) == "requiere_usuario"
+    assert hecho[-1] == ("verificación (x)", "https://www3.costco.com.mx/facturacion")
+    assert any("modo = 'celular'" in str(h) for h in hecho) is cambia
+
+
+def test_datos_para_copiar_como_los_pide_el_portal():
+    filas = celular.datos_para_copiar({"folio": NUMERO, "total": 310.0, "fecha": "2026-12-30"}, {"rfc": "XAXX010101000"}, "costco")
+    assert filas[:2] == [["Ticket / Orden", NUMERO], ["Total pagado", "310.00"]]
+    assert "Total" not in dict(filas) and "Folio" not in dict(filas) and dict(filas)["RFC"] == "XAXX010101000"

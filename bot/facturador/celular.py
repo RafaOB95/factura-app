@@ -133,5 +133,5 @@ def datos_para_copiar(datos: dict, perfil: dict, receta: str | None = None) -> l
              ["Total", d.get("total")], ["RFC", perfil.get("rfc")], ["Nombre", perfil.get("nombre")],
              ["Código postal", perfil.get("cp")], ["Régimen", perfil.get("regimen")],
              ["Uso del CFDI", perfil.get("uso_cfdi")], ["Correo", perfil.get("correo")]]
-    ya = {k for k, _ in propias}
+    ya = {k for k, _ in propias} | {"Total" for k, _ in propias if k.lower().startswith("total")}
     return propias + [[k, str(v)] for k, v in filas if v not in (None, "") and k not in ya]
