@@ -127,3 +127,14 @@ def test_si_se_vence_se_reintenta_cada_cuatro_horas(monkeypatch):
     assert prueba(1, 1) and prueba(0, 5, dias=3) and esperas == [4 * 3600] * 2
     assert prueba(30, 1) and esperas[-1] == 24 * 3600
     assert prueba(1, 8) is None and prueba(30, 2) is None and prueba(1, 0, dias=3) is None and prueba(-1, 1, dias=3) is None
+
+
+def test_reintentar_porque_el_comercio_no_lo_sube_no_gasta_intentos(monkeypatch):
+    """La fila deja de tomar los tickets con 5 intentos: Six Flags se quedaba sin reintentos en su último día."""
+    sql = []
+    conn = type("C", (), {"execute": lambda self, q, p=(): sql.append(q)})()
+    monkeypatch.setattr(worker, "terminar", lambda *a, **k: "error")
+    hoy = dt.date.today()
+    t = {"id": 1, "fecha_compra": hoy, "vence": hoy, "datos": {"reintentos_recientes": 4}}
+    worker.reintento_por_ticket_reciente(conn, t, "w", type("R", (), {"mensaje": "No encontrado"})(), None)
+    assert len(sql) == 1 and "intentos = greatest(intentos - 1, 0)" in sql[0]
