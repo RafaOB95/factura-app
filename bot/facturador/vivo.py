@@ -17,6 +17,9 @@ MARCOS = re.compile(r"hcaptcha\.com|google\.com/recaptcha|recaptcha\.net|challen
 TEXTO = re.compile(r"verifying (that )?you are (not a robot|human)|verify you are human|are you a robot|"
                    r"checking (if the site connection is secure|your browser)|just a moment|"
                    r"comprobando (que eres|si eres) humano|verifica que eres humano|no soy un robot", re.I)
+# La insignia «protegido por reCAPTCHA» de la esquina (versión invisible) es solo un aviso: no hay nada que resolver. Si
+# Google sí quiere un reto, abre otro marco (bframe) y ese sí se detecta. (Costco, 30/dic/2026)
+INSIGNIA = re.compile(r"/anchor\?(.*&)?size=invisible", re.I)
 # Campos donde los servicios dejan el resultado cuando la persona ya pasó
 RESPUESTAS = ("textarea[name='h-captcha-response']", "textarea[name='g-recaptcha-response']",
               "input[name='cf-turnstile-response']", "input[name='frc-captcha-solution']")
@@ -40,10 +43,12 @@ def _marcos_visibles(page) -> list:
     """[(frame, caja)] de los marcos de verificación que se ven en pantalla (los ocultos no cuentan)."""
     vis = []
     for f in page.frames:
-        if f == page.main_frame or not MARCOS.search(f.url or ""):
+        if f == page.main_frame or not MARCOS.search(f.url or "") or INSIGNIA.search(f.url or ""):
             continue
         try:
             el = f.frame_element()
+            if el.evaluate("e => !!e.closest('.grecaptcha-badge')"):
+                continue
             caja = el.bounding_box()
             if caja and caja["width"] > 30 and caja["height"] > 30 and el.is_visible():
                 vis.append((f, caja))

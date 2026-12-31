@@ -1403,6 +1403,23 @@ def variables_del_ticket(variables: dict | None, ticket: dict) -> dict:
     return v
 
 
+def folio_del_patron(receta: dict | None, ticket: dict) -> str | None:
+    """El número que pide el portal, cuando la receta dice cómo es (`folio_patron`): primero en los códigos de barras y
+    luego en el texto del ticket. Sirve cuando el ticket trae varios números y la lectura elige otro como folio (Costco:
+    se tomaba el del cajero o el de autorización de la tarjeta)."""
+    patron = (receta or {}).get("folio_patron")
+    if not patron:
+        return None
+    candidatos = [ticket.get("folio"), *(ticket.get("codigos_barras") or []),
+                  *((ticket.get("candidatos") or {}).get("folio") or [])]
+    for v in candidatos:
+        v = re.sub(r"\s", "", str(v or ""))
+        if re.fullmatch(patron, v):
+            return v
+    m = re.search(rf"(?<!\d)(?:{patron})(?!\d)", str(ticket.get("texto") or ""))
+    return m.group(0) if m else None
+
+
 def cargar_receta(ruta: Path) -> dict:
     return yaml.safe_load(Path(ruta).read_text(encoding="utf-8"))
 
