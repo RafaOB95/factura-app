@@ -6,7 +6,12 @@ Browserless sirve para abrir MÁS navegadores a la vez sin crecer el servidor. N
 bots: aquí se conecta como un navegador normal, sin resolver captchas, sin disfraz («stealth») y sin salir por conexiones
 de casas («proxy residencial»). Si un portal bloquea al bot, su ticket va al celular del cliente (ver celular.py).
 
-Está apagado mientras falte `BROWSERLESS_TOKEN` o ninguna receta diga `usa_browserless: true`.
+Se usa en dos casos, y solo si hay `BROWSERLESS_TOKEN`:
+- la receta dice `usa_browserless: true`;
+- sale una verificación que contesta una persona («no soy un robot», elegir imágenes…) y ella está en la app: el portal se
+  vuelve a abrir allá y la contesta en esa pantalla (motor.con_cambio_de_navegador). Pedido del dueño, 31/dic/2026.
+  Necesita un plan con sesiones de 5 minutos o más: en las de 2 (gratis) no alcanza a contestar y emitir.
+No aplica a la verificación invisible ni a los bloqueos del portal: ahí no hay nada que una persona pueda contestar.
 
 Variables (en /etc/factura.env):
 - BROWSERLESS_TOKEN     llave de la cuenta. Nunca va en el repo ni en los mensajes de error.
@@ -23,6 +28,8 @@ from urllib.parse import quote
 
 # Con menos que esto la sesión se puede cortar justo al emitir: la factura quedaría hecha y el bot sin saberlo.
 SEGUNDOS_PARA_EMITIR = 300
+# Lo que debe quedarle a la sesión para dar el clic de emitir y bajar los archivos
+RESERVA = 90
 
 
 def _segundos() -> int:
@@ -59,18 +66,46 @@ def toca_remoto(receta: dict, emitir: bool) -> bool:
     return not emitir or _segundos() >= SEGUNDOS_PARA_EMITIR
 
 
+def cambio_listo() -> bool:
+    """¿Se puede pasar una verificación a Browserless? (llave puesta y sesión que alcance para contestar y emitir)"""
+    return disponible() and _segundos() >= SEGUNDOS_PARA_EMITIR
+
+
+def restante(nav) -> float:
+    """Segundos que le quedan a la sesión; infinito con el navegador del servidor."""
+    return getattr(nav, "_vence", float("inf")) - time.time()
+
+
+def poner_limite(nav, persona) -> None:
+    """Hasta cuándo puede contestar la persona sin que la sesión se acabe antes de emitir."""
+    if persona:
+        persona.hasta = time.time() + restante(nav) - RESERVA
+
+
+def se_corto(nav) -> bool:
+    return hasattr(nav, "_vence") and (not nav.is_connected() or restante(nav) <= 0)
+
+
+def corte(nav, res) -> tuple:
+    """Para un `except`: si la sesión rentada se cortó ANTES de emitir, cualquier error que haya salido es por eso (y no
+    porque el portal rechazara el ticket). Con el navegador del servidor, o ya emitiendo, no atrapa nada."""
+    return (Exception,) if res.fase != "emitir" and se_corto(nav) else ()
+
+
 def _remoto(p):
     try:
-        return p.chromium.connect(direccion(), timeout=30_000)
+        nav = p.chromium.connect(direccion(), timeout=30_000)
+        nav._vence = time.time() + _segundos()
+        return nav
     except Exception as e:
         raise RuntimeError(f"Browserless no contestó: {sin_llave(e)[:300]}") from None
 
 
-def abrir(p, receta: dict, *, headless: bool = True, emitir: bool = False):
+def abrir(p, receta: dict, *, headless: bool = True, emitir: bool = False, remoto: bool = False):
     """(navegador, contexto). Si Browserless falla al conectar se usa el del servidor: todavía no se ha hecho nada en el
     portal, así que el ticket no tiene por qué esperar."""
     nav = None
-    if toca_remoto(receta, emitir):
+    if (remoto and disponible()) or toca_remoto(receta, emitir):
         try:
             nav = _remoto(p)
         except RuntimeError as e:

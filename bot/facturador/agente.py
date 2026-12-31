@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import sync_playwright, Error as PWError, TimeoutError as PWTimeout
 
-from . import motor
+from . import motor, navegador
 from .motor import Resultado, PortalError, RequiereUsuario, RecetaIncompleta
 
 MODELO = os.environ.get("AGENTE_MODELO", "claude-sonnet-5-5")
@@ -696,13 +696,28 @@ SIN_IA = re.compile(r"usage limit|hit your .{0,20}limit|limit reached|rate.?limi
                     r"oauth token has expired|invalid api key", re.I)
 
 
-def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
-                        receta_previa: dict | None = None, headless: bool = True,
-                        pedir_captcha=None, log=print,
-                        autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
-                        preguntar=None, respuestas: dict | None = None, guardar_perfil=None,
-                        verificado: bool = False, pista: str | None = None,
-                        vivo=None, releer_direccion=None) -> tuple[Resultado, dict | None, str | None]:
+def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, pista: str | None = None, vivo=None,
+                        **kw) -> tuple[Resultado, dict | None, str | None]:
+    """Ver `_facturar_con_agente`. Si sale una verificación para una persona, puede cambiar de navegador; ahí vuelve a
+    empezar, y se le dice lo que ya había hecho para que no lo tenga que descubrir otra vez."""
+    hechos: list[dict] = []
+
+    def correr(remoto: bool, cambiar: bool):
+        ya = ("La página se volvió a abrir en otro navegador, sin nada lleno. Antes ya habías hecho esto y funcionó, "
+              f"repítelo: {json.dumps(hechos, ensure_ascii=False, default=str)[:3000]}") if hechos else None
+        return _facturar_con_agente(cliente, ticket, perfil, pista="\n".join(x for x in (pista, ya) if x) or None,
+                                    vivo=vivo, remoto=remoto, cambiar=cambiar, hechos=hechos, **kw)
+    return motor.con_cambio_de_navegador(correr, vivo)
+
+
+def _facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, salida: Path,
+                         receta_previa: dict | None = None, headless: bool = True,
+                         pedir_captcha=None, log=print,
+                         autorizar: Callable[[], bool] | None = None, paciencia: float = 1,
+                         preguntar=None, respuestas: dict | None = None, guardar_perfil=None,
+                         verificado: bool = False, pista: str | None = None,
+                         vivo=None, releer_direccion=None, remoto: bool = False, cambiar: bool = False,
+                         hechos: list | None = None) -> tuple[Resultado, dict | None, str | None]:
     """
     Devuelve (resultado, receta_aprendida, nombre_comercio).
 
@@ -720,8 +735,8 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
     ag.extraer.update((receta_previa or {}).get("extraer") or {})
     nombre = None
     with sync_playwright() as p:
-        nav = p.chromium.launch(headless=headless)
-        contexto = nav.new_context(accept_downloads=True, locale="es-MX")
+        nav, contexto = navegador.abrir(p, {}, headless=headless, remoto=remoto)
+        navegador.poner_limite(nav, vivo)
         page = contexto.new_page()
         page.set_default_timeout(min(45 * paciencia, 90) * 1000)
         ag.ctx["_timeout_carga"] = min(60 * paciencia, 180)
@@ -729,6 +744,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
         ag.ctx["_guardar_perfil"] = guardar_perfil
         ag.ctx["_verificado"] = verificado
         ag.ctx["_vivo"] = vivo
+        ag.ctx["_cambiar_navegador"] = cambiar
         ag.pista = pista   # receta que falló / intentos anteriores: para no repetir lo mismo
         motor.escuchar_dialogos(page, ag.ctx)
         try:
@@ -759,6 +775,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                     # Emisión automática en la MISMA sesión (sin repetir CAPTCHA), solo si el total cuadra
                     if autorizar and (cuadra or ag.sin_total) and autorizar():
                         motor.verificar_antes_de_emitir(page, ag.ctx, res)
+                        motor.antes_de_emitir_en(nav, ag.ctx)
                         res.fase = "emitir"
                         ag._paso(page, ag.pasos_emitir[0], res, "emitir")
                         ag.pasos_emitir = ag.pasos_emitir[:1]
@@ -814,6 +831,7 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
                     return res, None, None
                 ag.sin_total = ag.ctx["_total_no_se_muestra"] = True
             motor.verificar_antes_de_emitir(page, ag.ctx, res)
+            motor.antes_de_emitir_en(nav, ag.ctx)
             res.fase = "emitir"
             for paso in boton:
                 ag._paso(page, paso, res, "emitir")
@@ -825,6 +843,13 @@ def facturar_con_agente(cliente, ticket: dict, perfil: dict, *, emitir: bool, sa
             res.estado = "rechazado" if estado == "rechazado" else "incompleta"
             res.mensaje = mensaje_para_cliente(msg, res.estado)
             return res, None, None
+        except (motor.CambiarNavegador, motor.SesionAgotada):
+            if hechos is not None:
+                ultimo = res.datos.get("ultimo_paso")
+                hechos[:] = ag.pasos + ([ultimo] if ultimo and ultimo not in ag.pasos else [])
+            raise
+        except navegador.corte(nav, res) as e:
+            raise motor.SesionAgotada(type(e).__name__) from None
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
             return res, None, nombre
