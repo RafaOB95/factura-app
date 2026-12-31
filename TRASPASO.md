@@ -147,13 +147,17 @@ que no, p. ej. ya facturado o fuera de plazo), `vencido`.
   verificación, ticket sin receta en modo celular, factura sin propina, factura ya generada que nunca se vuelve a emitir,
   factura por correo de otra razón social, reintentos cuando el ticket está por vencer, y Costco. El detalle está en cada PR.
 
-## Browserless (navegador rentado, apagado)
+## Browserless (navegador rentado)
 
 `bot/facturador/navegador.py` decide de dónde sale el navegador. Sirve para abrir más navegadores a la vez sin crecer el
 servidor; **no** es para entrar a portales que bloquean bots: va sin resolver captchas, sin `stealth` y sin proxy residencial
 (decisión del dueño, 31/dic/2026, y hay una prueba que lo cuida). Esos portales siguen yendo al celular del cliente.
 
-- Se prende con `BROWSERLESS_TOKEN` en `/etc/factura.env` **y** `usa_browserless: true` en la receta. Hoy ninguna lo tiene.
+- **Verificación que contesta una persona** (31/dic/2026): si sale y ella está en la app, el portal se vuelve a abrir en
+  Browserless y la contesta ahí (`motor.con_cambio_de_navegador`). Nunca después de «Facturar»; si la sesión se corta, sigue
+  en el servidor; máximo 3 veces por ticket. Pide `BROWSERLESS_TOKEN` y `BROWSERLESS_SEGUNDOS` de 300 o más. No aplica a
+  la verificación invisible (Costco), a las letras que se escriben, ni a los portales que bloquean bots.
+- También se puede pedir para todo un comercio con `usa_browserless: true` en su receta. Hoy ninguna lo tiene.
 - Al arrancar con la llave puesta se prueba solo (abre tres portales, sin llenar nada) y deja el resultado en
   `app_config.browserless_prueba`.
 - Con el plan gratis (sesiones de 2 minutos) no se emite: la sesión se puede cortar a la mitad. Para emitir hay que poner

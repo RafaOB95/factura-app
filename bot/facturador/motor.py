@@ -192,6 +192,15 @@ class RequiereUsuario(Exception):
     """El portal pide algo que solo una persona puede hacer (CAPTCHA, verificación)."""
 
 
+class CambiarNavegador(Exception):
+    """Salió una verificación y se puede contestar en el otro navegador (ver con_cambio_de_navegador). Nunca después de
+    empezar a emitir."""
+
+
+class SesionAgotada(Exception):
+    """El navegador rentado se cortó, o ya no le alcanza el tiempo para emitir. Todavía no se emite nada."""
+
+
 class RecetaIncompleta(Exception):
     """La receta llegó a un paso que todavía no conocemos."""
 
@@ -394,9 +403,34 @@ def revisar_vivo(page, ctx: dict) -> None:
     info = vivo.detectar(page)
     if not info:
         return
+    if ctx.get("_cambiar_navegador") and info["tipo"] != "pagina":
+        raise CambiarNavegador(info["tipo"])
     if not f(page, info):
         raise RequiereUsuario("el portal pide una verificación de seguridad; la resuelve una persona")
     page.wait_for_timeout(1500)
+
+
+def con_cambio_de_navegador(correr, persona):
+    """Corre con el navegador del servidor y, si sale una verificación para una persona, vuelve a empezar en Browserless
+    para que la conteste ahí. Si Browserless se corta antes de emitir, termina en el del servidor.
+    `persona.cambio`: None (no aplica), "si_sale" (al aparecer) o "ya" (desde el principio). Ver worker.vivo_factory."""
+    while cambio := getattr(persona, "cambio", None):
+        if cambio == "ya":
+            persona.al_remoto()
+        try:
+            return correr(remoto=cambio == "ya", cambiar=cambio == "si_sale")
+        except CambiarNavegador:
+            persona.cambio = "ya"
+        except SesionAgotada:
+            persona.cambio = None
+    return correr(remoto=False, cambiar=False)
+
+
+def antes_de_emitir_en(nav, ctx: dict) -> None:
+    """Punto de no retorno: de aquí en adelante ya no se cambia de navegador, y la sesión debe alcanzar para terminar."""
+    ctx["_cambiar_navegador"] = False
+    if navegador.restante(nav) < navegador.RESERVA:
+        raise SesionAgotada("no alcanza el tiempo para emitir")
 
 
 def ejecutar_paso(page: Page, paso: dict, ctx: dict, res: Resultado, salida: Path) -> None:
@@ -1427,11 +1461,18 @@ def cargar_receta(ruta: Path) -> dict:
     return yaml.safe_load(Path(ruta).read_text(encoding="utf-8"))
 
 
-def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
-             salida: Path = Path("facturas"), headless: bool = True,
-             variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
-             paciencia: float = 1, preguntar=None, respuestas: dict | None = None,
-             guardar_perfil=None, verificado: bool = False, vivo=None) -> Resultado:
+def facturar(receta: dict, ticket: dict, perfil: dict, *, vivo=None, **kw) -> Resultado:
+    """Ver `_facturar`. Si sale una verificación para una persona, puede cambiar de navegador."""
+    return con_cambio_de_navegador(
+        lambda remoto, cambiar: _facturar(receta, ticket, perfil, vivo=vivo, remoto=remoto, cambiar=cambiar, **kw), vivo)
+
+
+def _facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
+              salida: Path = Path("facturas"), headless: bool = True,
+              variables: dict | None = None, pedir_captcha=None, permitir_borrador: bool = False,
+              paciencia: float = 1, preguntar=None, respuestas: dict | None = None,
+              guardar_perfil=None, verificado: bool = False, vivo=None,
+              remoto: bool = False, cambiar: bool = False) -> Resultado:
     """
     paciencia: multiplica los tiempos de espera (el worker la sube en cada reintento: x1, x2, x3).
     Ejecuta la receta. Con emitir=False (por defecto) llena todo, valida que el portal
@@ -1455,7 +1496,7 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
            "_preguntar": preguntar, "_respuestas": dict(respuestas or {}), "_guardar_perfil": guardar_perfil,
            "_verificado": verificado, "_nombre_por_rfc": bool(receta.get("nombre_por_rfc")),
            "_total_no_se_muestra": bool(receta.get("total_no_se_muestra")),
-           "_total_por_ticket": bool(receta.get("total_por_ticket")), "_vivo": vivo}
+           "_total_por_ticket": bool(receta.get("total_por_ticket")), "_vivo": vivo, "_cambiar_navegador": cambiar}
 
     if receta.get("estado") == "borrador" and emitir and not permitir_borrador:
         res.estado, res.mensaje = "incompleta", "receta en borrador: no se permite emitir"
@@ -1463,7 +1504,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
 
 
     with sync_playwright() as p:
-        nav, contexto = navegador.abrir(p, receta, headless=headless, emitir=emitir)
+        nav, contexto = navegador.abrir(p, receta, headless=headless, emitir=emitir, remoto=remoto)
+        navegador.poner_limite(nav, vivo)
         page = contexto.new_page()
         page.set_default_timeout(min(receta.get("timeout", 20) * paciencia, 90) * 1000)
         escuchar_dialogos(page, ctx)
@@ -1491,11 +1533,16 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
                 return res
 
             verificar_antes_de_emitir(page, ctx, res)
+            antes_de_emitir_en(nav, ctx)
             res.fase = "emitir"
             for paso in receta.get("emitir", []):
                 ejecutar_paso(page, paso, ctx, res, salida)
             res.estado, res.mensaje = "emitido", "factura generada"
 
+        except (CambiarNavegador, SesionAgotada):
+            raise
+        except navegador.corte(nav, res) as e:
+            raise SesionAgotada(type(e).__name__) from None
         except RequiereUsuario as e:
             res.estado, res.mensaje = "requiere_usuario", str(e)
         except YaFacturado as e:

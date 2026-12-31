@@ -541,6 +541,8 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
     una foto de su pantalla y aplica en la página los toques/teclas que la persona hace en la app
     (tickets.vivo_eventos, vía la función enviar_evento_vivo). Cuando la página deja de pedir verificación, sigue.
     Si nadie está en la app: un aviso al operador y el ticket espera (falta_codigo → «Resolver»).
+    Con Browserless puesto, la verificación se contesta allá (motor.con_cambio_de_navegador): solo si la persona está en
+    la app, y hasta 3 veces por ticket para no gastar sesiones. Si ya se sabía que iba a salir, se abre allá desde el principio.
     """
     from facturador import vivo as V
     destinatarios, por_operador = a_quien_avisar(conn, t)
@@ -563,12 +565,13 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
                    "resolver")
             return False
         ruta = f"tickets/{t['user_id']}/captcha/{t['id']}_vivo.jpg"
+        limite = min(time.time() + espera_max, resolver.hasta)   # la sesión rentada puede acabarse antes
         conn.execute("update tickets set vivo_eventos = '[]'::jsonb, captcha_pedido = now(), captcha_path = %s, "
                      "mensaje = 'resuelve la verificación del portal' where id = %s", (ruta, t["id"]))
-        avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {espera_max // 60} min).",
+        avisar(f"{nombre}: verificación en vivo", f"Ábrela en la app y resuélvela (tienes {max(1, round((limite - time.time()) / 60))} min).",
                "codigo")
         vp = page.viewport_size or {"width": 1280, "height": 800}
-        limite, inicio, n, vuelta, toques = time.time() + espera_max, time.time(), 0, 0, 0
+        inicio, n, vuelta, toques = time.time(), 0, 0, 0
         try:
             while time.time() < limite:
                 if toques >= TOQUES_SIN_PASAR and time.time() - inicio > 90:
@@ -643,7 +646,23 @@ def vivo_factory(conn, almacen, t: dict, espera_max: int = 300, cada: float = 1.
         finally:
             conn.execute("update tickets set captcha_pedido = null, vivo_eventos = '[]'::jsonb where id = %s",
                          (t["id"],))
-    resolver.no_paso = None
+
+    def al_remoto() -> None:
+        if resolver.marcado:
+            return
+        resolver.marcado = True
+        print(f"[browserless] {nombre}: la verificación se contesta allá", flush=True)
+        # Se vuelve a empezar: se aparta el ticket otros 10 min para que ningún otro trabajador lo tome mientras
+        conn.execute("""update tickets set mensaje = 'preparando la verificación del portal',
+                          tomado_hasta = greatest(tomado_hasta, now() + interval '10 minutes'),
+                          datos = datos || jsonb_build_object('browserless', jsonb_build_object('n', %s::int, 'cuando', now()::text))
+                        where id = %s and estado = 'procesando'""", (usadas + 1, t["id"]))
+
+    d = t.get("datos") or {}
+    usadas = int((d.get("browserless") or {}).get("n") or 0)
+    ya_se_sabia = (d.get("vivo") or {}).get("estado") in ("pendiente", "vencido", "sin_resolver")
+    resolver.no_paso, resolver.hasta, resolver.marcado, resolver.al_remoto = None, float("inf"), False, al_remoto
+    resolver.cambio = None if not (presente and navegador.cambio_listo() and usadas < 3) else "ya" if ya_se_sabia else "si_sale"
     return resolver
 
 
