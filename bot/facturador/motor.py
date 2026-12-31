@@ -11,6 +11,7 @@ explícitamente (emitir=True): una factura emitida no se puede corregir ni cance
 from __future__ import annotations
 
 import itertools
+import os                                  # ◀◀ CAMBIO
 import re
 import time
 from dataclasses import dataclass, field
@@ -20,6 +21,34 @@ from typing import Any
 
 import yaml
 from playwright.sync_api import Page, sync_playwright, TimeoutError as PWTimeout
+
+
+# --------------------------------------------------------------------------- conexión Browserless  ◀◀ CAMBIO
+
+BROWSERLESS_TOKEN = os.environ.get("BROWSERLESS_TOKEN", "")   # ◀◀ CAMBIO
+
+
+def _conectar_navegador(p, headless: bool, receta: dict):    # ◀◀ CAMBIO
+    """Devuelve (nav, contexto). Si la receta pide Browserless, se conecta por CDP;
+    si no, lanza un Chromium local como antes."""
+    if not receta.get("usa_browserless"):
+        nav = p.chromium.launch(headless=headless)
+        contexto = nav.new_context(accept_downloads=True, locale="es-MX")
+        return nav, contexto
+    if not BROWSERLESS_TOKEN:
+        raise RuntimeError("la receta pide Browserless pero falta BROWSERLESS_TOKEN en el entorno")
+    nav = p.chromium.connect_over_cdp(
+        f"wss://production-sfo.browserless.io/stealth"
+        f"?token={BROWSERLESS_TOKEN}"
+        f"&solveCaptchas=true"
+        f"&proxy=residential"
+        f"&proxyCountry=mx"
+        f"&timeout=120000"   # plan Free: 120000; plan pagado: 300000
+    )
+    # connect_over_cdp ya trae un contexto abierto: NO uses nav.new_context()
+    contexto = nav.contexts[0]
+    return nav, contexto
+
 
 # --------------------------------------------------------------------------- resultados
 
@@ -1461,9 +1490,8 @@ def facturar(receta: dict, ticket: dict, perfil: dict, *, emitir: bool = False,
 
 
     with sync_playwright() as p:
-        nav = p.chromium.launch(headless=headless)
-        contexto = nav.new_context(accept_downloads=True, locale="es-MX")
-        page = contexto.new_page()
+        nav, contexto = _conectar_navegador(p, headless, receta)   # ◀◀ CAMBIO
+        page = contexto.new_page()                                   # ◀◀ CAMBIO
         page.set_default_timeout(min(receta.get("timeout", 20) * paciencia, 90) * 1000)
         escuchar_dialogos(page, ctx)
         try:
@@ -1545,8 +1573,8 @@ def recuperar(receta: dict, ticket: dict, perfil: dict, *, salida: Path, variabl
     ctx = {"ticket": ticket, "perfil": separar_nombre(perfil), **receta.get("variables", {}),
            **variables_del_ticket(variables, ticket), "hoy": datetime.now().strftime("%Y-%m-%d"), "_timeout_carga": 60}
     with sync_playwright() as p:
-        nav = p.chromium.launch(headless=headless)
-        page = nav.new_context(accept_downloads=True, locale="es-MX").new_page()
+        nav, contexto = _conectar_navegador(p, headless, receta)   # ◀◀ CAMBIO
+        page = contexto.new_page()                                  # ◀◀ CAMBIO
         page.set_default_timeout(20_000)
         escuchar_dialogos(page, ctx)
         try:
