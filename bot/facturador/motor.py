@@ -231,6 +231,7 @@ FILTROS = {
     "mayus": lambda v: str(v).upper(),
     "ruta": lambda v: re.sub(r"^https?://[^/]+/?", "", str(v)).strip("/"),   # https://x.com/a/b/ → a/b
     "monto2": lambda v: f"{float(v):.2f}",
+    "pesos": lambda v: f"${float(v):,.2f}",                           # campos con máscara: 1234.5 → $1,234.50
     "entero_si_cabe": lambda v: (str(int(float(v))) if float(v).is_integer() else f"{float(v):.2f}"),
     "fecha_dmy": lambda v: datetime.strptime(str(v), "%Y-%m-%d").strftime("%d/%m/%Y"),
     "fecha_ymd_diagonal": lambda v: datetime.strptime(str(v), "%Y-%m-%d").strftime("%Y/%m/%d"),
@@ -1027,11 +1028,7 @@ def _ejecutar_accion(page: Page, paso: dict, ctx: dict, res: Resultado, salida: 
             el = localizar(page, spec["selector"])
             if modo == "enlace":
                 # Descarga con la misma sesión del navegador, sin abrir el visor de PDF.
-                href = el.get_attribute("href")
-                r = page.request.get(_url_abs(page, href))
-                if not r.ok:
-                    raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
-                destino.write_bytes(r.body())
+                destino.write_bytes(_cuerpo_de_enlace(page, el.get_attribute("href"), nombre))
             elif modo == "ventana":
                 # El botón pide una liga firmada (p. ej. CloudFront) y la abre con window.open: se captura la liga
                 page.evaluate("""() => { window.__ligas = []; window.open = (u) => { window.__ligas.push(String(u)); return null; }; }""")
@@ -1364,9 +1361,7 @@ def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resulta
         try:
             el = localizar(page, spec["selector"])
             if modo == "enlace":
-                r = page.request.get(_url_abs(page, el.get_attribute("href")))
-                if r.ok:
-                    destino.write_bytes(r.body())
+                destino.write_bytes(_cuerpo_de_enlace(page, el.get_attribute("href")))
             else:
                 with page.expect_download(timeout=30_000) as d:
                     el.click()
@@ -1377,6 +1372,20 @@ def _insistir_xml(page: Page, spec: dict, modo: str, destino: Path, res: Resulta
 
 def _url_abs(page: Page, href: str) -> str:
     return page.evaluate("h => new URL(h, location.href).href", href)
+
+
+def _cuerpo_de_enlace(page: Page, href: str, nombre: str = "archivo") -> bytes:
+    """Contenido de un enlace de descarga. Los `data:...;base64,` (El Bajío, 30/dic/2026: «DESCARGAR PDF/XML» del visor
+    son así) se decodifican aquí, porque `page.request.get` no los soporta; el resto se pide con la sesión del navegador."""
+    if (href or "").startswith("data:"):
+        import base64
+        import urllib.parse
+        cabecera, _, datos = href.partition(",")
+        return base64.b64decode(datos) if cabecera.endswith(";base64") else urllib.parse.unquote_to_bytes(datos)
+    r = page.request.get(_url_abs(page, href))
+    if not r.ok:
+        raise PortalError(f"descarga fallida ({r.status}) de {nombre}")
+    return r.body()
 
 
 # --------------------------------------------------------------------------- receta completa
@@ -1393,6 +1402,23 @@ def variables_del_ticket(variables: dict | None, ticket: dict) -> dict:
             v.update(extra)
             break
     return v
+
+
+def folio_del_patron(receta: dict | None, ticket: dict) -> str | None:
+    """El número que pide el portal, cuando la receta dice cómo es (`folio_patron`): primero en los códigos de barras y
+    luego en el texto del ticket. Sirve cuando el ticket trae varios números y la lectura elige otro como folio (Costco:
+    se tomaba el del cajero o el de autorización de la tarjeta)."""
+    patron = (receta or {}).get("folio_patron")
+    if not patron:
+        return None
+    candidatos = [ticket.get("folio"), *(ticket.get("codigos_barras") or []),
+                  *((ticket.get("candidatos") or {}).get("folio") or [])]
+    for v in candidatos:
+        v = re.sub(r"\s", "", str(v or ""))
+        if re.fullmatch(patron, v):
+            return v
+    m = re.search(rf"(?<!\d)(?:{patron})(?!\d)", str(ticket.get("texto") or ""))
+    return m.group(0) if m else None
 
 
 def cargar_receta(ruta: Path) -> dict:

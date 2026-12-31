@@ -1,6 +1,19 @@
-# Costco — portal propio. Sin CAPTCHA. Plazo: hasta el cierre del ejercicio fiscal.
+# Costco — portal propio. Plazo: 60 días y siempre dentro del mismo año (gasolina: el último día del mes).
+# La insignia de reCAPTCHA de la esquina es la versión invisible: no hay nada que marcar.
 nombre: costco
 estado: borrador
+# «¿En dónde encuentro mi número de Ticket?» (ayuda del portal, vista el 30/dic/2026): son los 20 dígitos impresos debajo
+# del código de barras. Antes se usaba el número del cajero o el de autorización y el portal decía «no corresponden».
+folio_patron: '\d{20}'
+notas: >-
+  «Ticket / Orden» lleva los 20 dígitos impresos debajo del código de barras (es el folio del ticket); nunca el número de
+  cajero, ni AUTO, ni TICKET. «Total pagado» tiene máscara de moneda: debe quedar igual al total del ticket. La insignia de
+  reCAPTCHA de la esquina es solo un aviso, no hay nada que resolver. Costco manda la factura por correo (hasta 24 horas);
+  si la pantalla final ofrece descargar el XML y el PDF, bájalos. La pestaña «Reenvío» es para facturas que ya existen.
+# Desde el celular (cuando el portal no valida al servidor: «No se pudo validar el captcha», 30/dic/2026)
+copiar:
+  Ticket / Orden: "{ticket.folio}"
+  Total pagado: "{ticket.total|monto2}"
 pasos:
   - ir: https://www3.costco.com.mx/facturacion
   # 17/dic/2026: "Total pagado" tiene máscara de moneda; con fill() quedaba "$0.00334.00" y Continuar no avanzaba.
@@ -16,3 +29,4 @@ pasos:
   # contestó "no corresponden"): ajustar con la siguiente factura real.
   - descargar_auto: {}
   - pendiente: "faltan los pasos después de Continuar (pantalla de datos fiscales y emitir)"
+emitir: []

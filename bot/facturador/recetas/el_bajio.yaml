@@ -1,0 +1,29 @@
+# El Bajío — portal facturacionrestauranteelbajio.com.mx (verificado en el portal el 30/dic/2026).
+# Solo `recuperar` está completo: la factura se genera con FACTURAR (folio de ticket «chk», datos fiscales, forma de pago,
+# «Consumo de alimentos», GENERAR) y los pasos de emisión los lleva el agente (por eso el `pendiente`).
+# Descarga: DESCARGAR → RFC → lista (columna FOLIO TICKET) → visor → ícono save_alt → «DESCARGAR PDF/XML»,
+# que son enlaces data:…;base64 (el motor los decodifica sin pedirlos por red).
+nombre: el_bajio
+estado: borrador
+variables:
+  url: https://facturacionrestauranteelbajio.com.mx/
+pasos:
+  - ir: "{url}"
+  - pendiente: "emisión a cargo del agente; ver `recuperar` para la descarga ya verificada"
+
+emitir:
+  - pendiente: "el clic de GENERAR lo da el agente (nunca esta receta)"
+
+recuperar:
+  - ir: "{url}"
+  - clic: "texto=DESCARGAR"
+  - llenar: {"#textrfc2": "{perfil.rfc}"}
+  - clic: "texto=CONTINUAR"
+  - esperar_texto: "FOLIO TICKET"
+  - clic: "tr:has(td:text-is('{ticket.chk}')) a"      # la fila de ESTE ticket (no la primera)
+  - esperar_texto: "VISOR DE DOCUMENTOS"
+  - clic: "texto=save_alt"
+  - esperar_texto: "DESCARGAR XML"
+  - descargar:
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.pdf": {selector: "texto=DESCARGAR PDF", modo: enlace}
+      "{ticket.fecha} {ticket.comercio} {ticket.total|monto2}.xml": {selector: "texto=DESCARGAR XML", modo: enlace}

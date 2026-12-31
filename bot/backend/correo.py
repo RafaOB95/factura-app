@@ -16,6 +16,7 @@ from __future__ import annotations
 import email
 import hashlib
 import smtplib
+import time
 from email.message import EmailMessage
 import imaplib
 import io
@@ -23,8 +24,10 @@ import json
 import os
 import re
 import zipfile
+from difflib import SequenceMatcher
 from email.header import decode_header
 from email.message import Message
+from email.utils import parseaddr
 
 from . import cfdi
 
@@ -150,6 +153,25 @@ def totales_de(t: dict) -> list[float]:
     return v
 
 
+CORREO_GENERICO = {"gmail.com", "hotmail.com", "outlook.com", "live.com", "live.com.mx", "yahoo.com", "yahoo.com.mx",
+                   "icloud.com", "prodigy.net.mx"}
+
+
+def lo_manda_el_comercio(remitente: str | None, t: dict) -> bool:
+    """El correo viene del comercio de este ticket: de la dirección a la que se le pidió la factura o de su dominio."""
+    de = parseaddr(remitente or "")[1].lower()
+    dominio = de.rsplit("@", 1)[-1]
+    for sitio in (t.get("pedida_a"), t.get("dominio")):
+        sitio = (sitio or "").lower().strip()
+        if "@" in sitio and sitio == de:
+            return True
+        sitio = re.sub(r"^(https?://)?(www\.)?", "", sitio.rsplit("@", 1)[-1]).split("/")[0]
+        if sitio and dominio and sitio not in CORREO_GENERICO and (
+                dominio == sitio or dominio.endswith("." + sitio) or sitio.endswith("." + dominio)):
+            return True
+    return False
+
+
 def elegir_ticket(f: dict, candidatos: list[dict], rfc_perfil: str) -> dict | None:
     """El ticket del perfil (sin factura guardada) que corresponde: mismo total y, si se sabe, mismo emisor.
     Solo si hay UNO; con dos o más iguales no se adivina."""
@@ -163,9 +185,17 @@ def elegir_ticket(f: dict, candidatos: list[dict], rfc_perfil: str) -> dict | No
         # total del ticket, o el facturable cuando trae algo que no se factura (Cinépolis: cargo por servicio; El Bajío: propina)
         return any(abs(v - f["total"]) <= 0.5 for v in totales_de(t))
     mismos = [t for t in candidatos if cuadra(t)]
+    rfc = lambda t: (t.get("rfc_emisor") or "").upper().replace("-", "")
+    if f.get("repaso"):
+        # Ya no se pudo ligar una vez: no basta el total, tiene que ser del comercio (el RFC del ticket puede traer una
+        # letra mal leída)
+        mismos = [t for t in mismos if f.get("emisor") and (
+            f["emisor"] in (t.get("rfcs") or []) or SequenceMatcher(None, rfc(t), f["emisor"]).ratio() >= 0.8
+            or lo_manda_el_comercio(f.get("de"), t))]
     if f.get("emisor") and len(mismos) > 1:
-        rfc = lambda t: (t.get("rfc_emisor") or "").upper().replace("-", "")
-        iguales = [t for t in mismos if rfc(t) == f["emisor"]]
+        iguales = [t for t in mismos if rfc(t) == f["emisor"] or f["emisor"] in (t.get("rfcs") or [])]
+        # Hay comercios que facturan con otra razón social que la del ticket (Corsa → Park Auto): lo dice quien lo manda
+        iguales = iguales or [t for t in mismos if lo_manda_el_comercio(f.get("de"), t)]
         # sin uno que coincida, se descartan los que tienen OTRO emisor conocido (Corsa vs. PINFRA, ambos de $60)
         mismos = iguales or [t for t in mismos if not rfc(t)] or mismos
     return mismos[0] if len(mismos) == 1 else None
@@ -215,6 +245,12 @@ def revisar(conn, almacen, log=print) -> int:
         return 0
     fila = conn.execute("select valor from app_config where clave = 'correo_vistos'").fetchone()
     vistos = dict.fromkeys(json.loads(fila["valor"])) if fila else {}
+    # Facturas de un cliente que no se pudieron ligar a un ticket: se vuelven a intentar cada 6 h (el ticket pudo subirse
+    # después, o el bot ya sabe distinguirlo). La primera vez no hay lista y se repasan las de los últimos días.
+    fila = conn.execute("select valor from app_config where clave = 'correo_sin_ligar'").fetchone()
+    sin_ligar = json.loads(fila["valor"]) if fila else None
+    pendientes = dict(sin_ligar or {})
+    otra_vez = lambda m: sin_ligar is None or (m in sin_ligar and time.time() - sin_ligar[m] > 6 * 3600)
     nuevos = 0
     im = imaplib.IMAP4_SSL(IMAP)
     try:
@@ -233,16 +269,18 @@ def revisar(conn, almacen, log=print) -> int:
             typ, d = im.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
             mid = (d[0][1].decode(errors="ignore").split(":", 1)[-1].strip()
                    if typ == "OK" and d and isinstance(d[0], tuple) else "")
-            if mid and mid in vistos:
+            if mid and mid in vistos and not otra_vez(mid):
                 continue
             typ, d = im.uid("fetch", uid, "(BODY.PEEK[])")
             if typ != "OK" or not d or not isinstance(d[0], tuple):
                 continue
             msg = email.message_from_bytes(d[0][1])
             clave = msg.get("Message-ID") or hashlib.sha1(d[0][1]).hexdigest()
-            if clave in vistos:
+            repaso = clave in vistos
+            if repaso and not otra_vez(clave):
                 continue
             vistos[clave] = 1
+            pendientes.pop(clave, None)
             archivos = adjuntos(msg)
             f = datos_factura(archivos)
             if not f:
@@ -251,6 +289,8 @@ def revisar(conn, almacen, log=print) -> int:
                                     (f["uuid"],)).fetchone()
             if guardada:
                 agregado = completar_factura(conn, almacen, guardada, archivos)
+                if repaso and not agregado:
+                    continue
                 _bitacora(conn, msg, f"factura {f['uuid'][:8]} " + ("ya estaba guardada; se le agregó el XML" if agregado
                                                                    else "ya estaba guardada"))
                 continue
@@ -261,14 +301,18 @@ def revisar(conn, almacen, log=print) -> int:
             candidatos = conn.execute(
                 """select t.id, t.user_id, t.total, t.datos->>'total_facturable' total_facturable,
                           t.datos->>'subtotal' subtotal, t.datos->>'propina' propina,
-                          t.datos->>'rfc_emisor' rfc_emisor from tickets t
+                          t.datos->>'rfc_emisor' rfc_emisor, t.datos->'solicitud_correo'->>'a' pedida_a,
+                          c.rfcs, c.dominio from tickets t left join comercios c on c.clave = t.comercio_clave
                    where t.perfil_id = %s and t.creado > now() - interval '90 days'
                      and t.estado in ('facturado', 'manual', 'rechazado', 'error', 'requiere_usuario')
                      and not (t.datos ? 'sin_factura') and not (t.datos ? 'adjuntos')
                      and not exists (select 1 from facturas x where x.ticket_id = t.id)""",
                 (p["id"],)).fetchall()
-            t = elegir_ticket(f, candidatos, p["rfc"])
+            t = elegir_ticket({**f, "de": str(msg.get("From") or ""), "repaso": repaso}, candidatos, p["rfc"])
             if not t:
+                pendientes[clave] = time.time()
+                if repaso:
+                    continue
                 log(f"[correo] factura {f['uuid'][:8]} sin ticket claro ({len(candidatos)} candidatos)")
                 _bitacora(conn, msg, f"factura {f['uuid'][:8]} de un cliente sin ticket claro ({len(candidatos)} candidatos)")
                 continue
@@ -284,6 +328,9 @@ def revisar(conn, almacen, log=print) -> int:
             log(f"[correo] factura {f['uuid'][:8]} → ticket {str(t['id'])[:8]}")
             _bitacora(conn, msg, f"factura {f['uuid'][:8]} guardada en el ticket {str(t['id'])[:8]}")
             nuevos += 1
+        conn.execute("""insert into app_config (clave, valor) values ('correo_sin_ligar', %s)
+                        on conflict (clave) do update set valor = excluded.valor""",
+                     (json.dumps(dict(list(pendientes.items())[-500:])),))
         try:
             atender_respuestas(conn, almacen, im, vistos, log=log)
         except Exception as e:

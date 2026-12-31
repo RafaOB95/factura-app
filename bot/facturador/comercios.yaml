@@ -146,6 +146,7 @@ costco:
   alias: [costco]
   receta: costco
   modo: auto
+  variables: {url: https://www3.costco.com.mx/facturacion}
 
 liverpool:
   alias: [liverpool]
@@ -213,7 +214,7 @@ mcdonalds:            # Portal Emite facturacionmcdonalds.com.mx (verificado 20/
   modo: auto
 
 corsa:                # Estacionamientos Corsa / Park Auto (p. ej. el de Sam's Santa Fe): formulario con foto del ticket; verificado 25/dic/2026
-  rfc: [ECO910617F76]
+  rfc: [ECO910617F76, PAU070322DGA]   # el ticket trae el de Corsa y la factura sale de Park Auto (30/dic/2026)
   alias: [estacionamientos corsa, corsa parking, park auto, grupo corsa, estacionamiento corsa]
   dominio: estacionamientoscorsa.com.mx
   receta: corsa
@@ -226,6 +227,14 @@ el_remolkito:         # Tacos Remolkito: factura.elremolkito.mx redirige a autof
   receta: domofiscal
   modo: auto
   variables: {url: https://factura.elremolkito.mx}
+
+el_bajio:   # portal propio facturacionrestauranteelbajio.com.mx; verificado 30/dic/2026 (la descarga; la emisión la lleva el agente)
+  rfc: [CVI010928E14]
+  alias: [el bajío, el bajio, restauranteelbajio.com.mx, lacalle]
+  dominio: restauranteelbajio.com.mx
+  receta: el_bajio
+  modo: auto
+  variables: {url: https://facturacionrestauranteelbajio.com.mx/}
 
 oxxo_gas:
   alias: [oxxo gas]

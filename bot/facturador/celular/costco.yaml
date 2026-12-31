@@ -1,0 +1,15 @@
+# Costco — la primera pantalla del portal (vista y probada sin enviar el 30/dic/2026). Verificación invisible de reCAPTCHA: al
+# servidor lo rechaza («No se pudo validar el captcha»), así que la persona toca «Continuar» en su propio celular.
+# El total tiene máscara de pesos: tecleado queda «$1,234.50», y puesto ya con ese formato se queda igual.
+# Falta conocer lo que pide después de «Continuar» (parcial): cuando se vea, se agregan los pasos aquí.
+nombre: Costco
+portal: https://www3.costco.com.mx/facturacion
+parcial: true
+pasos:
+  - {accion: llenar, campo: "ticket", valor: "{ticket.folio}", espera: 20}
+  - {accion: llenar, campo: "monto", valor: "{ticket.total|pesos}"}
+  - {accion: llenar, campo: "rfc", valor: "{perfil.rfc}"}
+  # Solo en la pantalla que sí llenamos: en la siguiente también puede haber un «Continuar» y ahí todavía no llenamos nada
+  - {accion: alto, texto: "Continuar", campo: "lo que sigue", dentro: "body:has(#ticket)", espera: 3}
+exito: []
+errores: []
