@@ -776,6 +776,11 @@ def procesar_uno(conn, almacen, worker: str, *, lector: Callable = lector_por_de
         if c and c.get("modo") == "celular":
             # Portal con firewall anti-bots comprobado: se factura desde el celular del cliente
             return pasar_a_celular(conn, t, worker, c, p)
+        folio = motor.folio_del_patron(receta_completa(c, recetas), t["datos"] or {})
+        if folio and folio != str(t["datos"].get("folio") or ""):
+            t["datos"] = {**t["datos"], "folio": folio}
+            conn.execute("update tickets set datos = datos || jsonb_build_object('folio', %s::text) where id = %s",
+                         (folio, t["id"]))
         aprendida = (c or {}).get("receta_json")
         # Receta escrita a medias: la lleva el agente desde el principio. Si se corría hasta donde llega, el portal
         # volvía a pedir la verificación al entrar el agente (y con «No soy un robot» ni siquiera llegaba)
