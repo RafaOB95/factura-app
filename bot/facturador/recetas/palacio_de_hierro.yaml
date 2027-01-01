@@ -15,7 +15,10 @@ pasos:
       "#s1_total": "{ticket.total|entero_si_cabe}"
   - captcha_usuario: {imagen: "#s1_captcha", campo: "#s1_codigo", refrescar: "#s1_btn_refresh_captcha"}
   - clic: "#s1_btn_siguiente"
-  - esperar_texto: ["Introduce los datos fiscales", "Régimen Fiscal"]
+  # 31/dic/2026 (Le Bistro): con el código bien escrito el portal contestó «Ticket no encontrado 661..., diríjase por favor
+  # a los módulos de atención a clientes». Sin leerlo, entraba el agente y le pedía el código a la persona una y otra vez.
+  - esperar_texto: ["Introduce los datos fiscales", "Régimen Fiscal", "Ticket no encontrado"]
+  - error_si_texto: ["Ticket no encontrado[^.\\n]*"]
   - llenar:
       "#s2_nombre": "{perfil.nombre}"
       "#s2_domFiscal": "{perfil.cp}"
